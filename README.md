@@ -15,6 +15,7 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 - Choose **Start song radio** from a streamed track’s options to queue related songs from YouTube Music.
 - Use **Library → On this device → Import files** to play your phone’s audio files. Liked tracks and listening history are stored on the device.
 - The Android media notification and lock screen control playback while you use another app or turn off the screen.
+- Open **Playback settings → App updates** to check GitHub Releases for updates. Enable auto-download to save updates on unmetered connections. Rhythmos verifies the APK before opening Android's installer.
 
 ## Build
 
@@ -24,6 +25,10 @@ Use JDK 17, Android SDK Platform 36, and Android SDK Build-Tools 36.0.0. Set `AN
 ./gradlew :app:assembleDebug
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
+
+For releases, export `RHYTHMOS_RELEASE_KEYSTORE`, `RHYTHMOS_RELEASE_KEY_ALIAS`, `RHYTHMOS_RELEASE_STORE_PASSWORD` and `RHYTHMOS_RELEASE_KEY_PASSWORD`, then run `bash scripts/package-release.sh`. This packages the non-debuggable release build, checks 16 KB ZIP alignment and verifies the APK signature before writing `Rhythmos.apk`. Set `RHYTHMOS_EXPECTED_SIGNER_SHA256` to the installed release certificate digest to check upgrade compatibility when packaging.
+
+Increase `versionCode`, publish a matching stable `vX.Y.Z` GitHub release, and attach the signed `Rhythmos.apk`. Keep the existing package ID and signing certificate for in-place updates. The updater uses the SHA-256 digest published by GitHub for the release asset.
 
 ## Audio source
 

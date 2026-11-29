@@ -74,6 +74,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var playerOpen by mutableStateOf(false)
     var downloadsRequested by mutableStateOf(false)
         private set
+    var appUpdatesRequested by mutableStateOf(false)
+        private set
+    val appUpdates get() = app.updates
     var query by mutableStateOf("")
         private set
     var searchFilter by mutableStateOf(SearchFilter.All)
@@ -169,9 +172,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun handleIntent(intent: Intent) {
         if (intent.getBooleanExtra(PlaybackService.OPEN_PLAYER, false)) playerOpen = true
         if (intent.getBooleanExtra(OfflineService.OPEN_DOWNLOADS, false)) downloadsRequested = true
+        if (intent.getBooleanExtra(AppUpdates.OPEN_UPDATES, false)) appUpdatesRequested = true
     }
 
     fun handledDownloadsRequest() { downloadsRequested = false }
+    fun handledAppUpdatesRequest() { appUpdatesRequested = false }
 
     fun search(value: String, immediate: Boolean = false, filter: SearchFilter = searchFilter) {
         query = value

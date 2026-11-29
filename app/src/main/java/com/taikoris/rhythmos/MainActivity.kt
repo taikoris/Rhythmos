@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         if (savedInstanceState == null) library.handleIntent(intent)
+        library.appUpdates.start()
         setContent { RhythmosTheme { MusicApp(library) } }
     }
 
@@ -149,6 +150,7 @@ private fun MusicApp(model: MusicViewModel) {
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
+    var updatesOpen by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val activity = androidx.compose.ui.platform.LocalContext.current
     val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -172,14 +174,18 @@ private fun MusicApp(model: MusicViewModel) {
         } else action()
     }
 
-    fun save(tracks: List<Track>) = withStoragePermission {
-        model.addDownloads(tracks)
+    fun requestNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && !hasRequestedPermission &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
             hasRequestedPermission = true
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
+    }
+
+    fun save(tracks: List<Track>) = withStoragePermission {
+        model.addDownloads(tracks)
+        requestNotifications()
     }
 
     val message = model.message
@@ -198,6 +204,14 @@ private fun MusicApp(model: MusicViewModel) {
             playlistId = null
             model.closeGroup()
             model.handledDownloadsRequest()
+        }
+    }
+    val updatesRequest = model.appUpdatesRequested
+    LaunchedEffect(updatesRequest) {
+        if (updatesRequest) {
+            settingsOpen = false
+            updatesOpen = true
+            model.handledAppUpdatesRequest()
         }
     }
     val activeDownloads = model.offline.any { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
@@ -325,6 +339,9 @@ private fun MusicApp(model: MusicViewModel) {
     }
     if (settingsOpen) {
         PlaybackSettingsSheet(model.dataSaver, model::updateDataSaver, model.wifiDownloads,
-            model::updateWifiDownloads) { settingsOpen = false }
+            model::updateWifiDownloads, openUpdates = { settingsOpen = false; updatesOpen = true }) {
+            settingsOpen = false
+        }
     }
+    if (updatesOpen) AppUpdatesSheet(model.appUpdates, ::requestNotifications) { updatesOpen = false }
 }
