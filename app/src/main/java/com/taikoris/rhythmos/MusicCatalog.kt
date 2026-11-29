@@ -1,0 +1,264 @@
+package com.taikoris.rhythmos
+
+import android.net.Uri
+import java.io.IOException
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class MusicCatalog {
+    private val http = OkHttpClient.Builder()
+        .callTimeout(java.time.Duration.ofSeconds(16))
+        .build()
+    private val webClients = ConcurrentHashMap<String, WebClient>()
+    private val streams = ConcurrentHashMap<String, Streams>()
+
+    suspend fun search(query: String, filter: SearchFilter, cursor: SearchCursor? = null): SearchPage =
+        coroutineScope {
+            if (cursor == null) {
+                linkedVideoId(query)?.let { id ->
+                    return@coroutineScope SearchPage(listOf(resolve(id).track.copy(isVideo = filter != SearchFilter.Songs)))
+                }
+            }
+            val music = if (filter != SearchFilter.Videos && (cursor == null || cursor.music != null)) {
+                async(Dispatchers.IO) {
+                    requestPage {
+                        val params = filter.musicParams ?: SearchFilter.Songs.musicParams
+                        val body = cursor?.music?.let(::continuationBody)
+                            ?: JSONObject().put("query", query).put("params", params)
+                        parseMusicPage(webCall(MUSIC_ORIGIN, "search", body))
+                    }
+                }
+            } else null
+            val videos = if (filter in setOf(SearchFilter.All, SearchFilter.Videos) &&
+                (cursor == null || cursor.videos != null)
+            ) {
+                async(Dispatchers.IO) {
+                    requestPage {
+                        val body = cursor?.videos?.let(::continuationBody)
+                            ?: JSONObject().put("query", query).put("params", "EgIQAQ%3D%3D")
+                        parseVideoPage(webCall(VIDEO_ORIGIN, "search", body))
+                    }
+                }
+            } else null
+            val musicResult = music?.await()
+            val videosResult = videos?.await()
+            val musicPage = musicResult?.getOrNull()
+            val videoPage = videosResult?.getOrNull()
+            if (musicPage == null && videoPage == null) {
+                throw musicResult?.exceptionOrNull() ?: videosResult?.exceptionOrNull()
+                    ?: IOException("No search page is available.")
+            }
+            val songs = musicPage?.items.orEmpty().map {
+                if (it is Track) it.copy(isVideo = false) else it
+            }
+            val clips = videoPage?.items.orEmpty()
+            val items = buildList {
+                for (index in 0 until maxOf(songs.size, clips.size)) {
+                    songs.getOrNull(index)?.let(::add)
+                    clips.getOrNull(index)?.let(::add)
+                }
+            }
+            val next = SearchCursor(
+                musicPage?.next ?: cursor?.music?.takeIf { musicResult?.isFailure == true },
+                videoPage?.next ?: cursor?.videos?.takeIf { videosResult?.isFailure == true },
+            ).takeIf { it.music != null || it.videos != null }
+            SearchPage(items.distinctBy(CatalogItem::catalogKey), next)
+        }
+
+    suspend fun discover(): List<CatalogShelf> = coroutineScope {
+        val queries = listOf(
+            JSONObject().put("browseId", "FEmusic_home"),
+            JSONObject().put("browseId", "FEmusic_new_releases"),
+            JSONObject().put("browseId", "FEmusic_explore"),
+            JSONObject().put("browseId", "FEmusic_charts").put("params", "sgYPRkVtdXNpY19leHBsb3Jl")
+                .put("formData", JSONObject().put("selectedValues", JSONArray(listOf(region())))),
+        )
+        val results = queries.map { query ->
+            async(Dispatchers.IO) { requestPage { parseFeed(webCall(MUSIC_ORIGIN, "browse", query)) } }
+        }.map { it.await() }
+        if (results.all { it.isFailure }) {
+            throw results.first().exceptionOrNull() ?: IOException("YouTube Music couldn’t load Discover.")
+        }
+        results.flatMap { it.getOrNull().orEmpty() }.distinctBy(CatalogShelf::title)
+    }
+
+    fun collection(group: CatalogGroup, cursor: String? = null): CatalogPage<Track> {
+        val body = cursor?.let(::continuationBody) ?: JSONObject().put("browseId", group.id)
+            .apply { group.params?.let { put("params", it) } }
+        return parseCollection(webCall(MUSIC_ORIGIN, "browse", body))
+    }
+
+    @Throws(IOException::class)
+    fun streamUri(id: String, video: Boolean = false): Uri {
+        val result = resolve(id)
+        return if (video) result.video ?: throw IOException("YouTube did not offer a compatible video stream.")
+        else result.audio ?: throw IOException("YouTube did not offer an audio stream.")
+    }
+
+    fun forgetStream(id: String) { streams.remove(id) }
+
+    private fun resolve(id: String): Streams {
+        if (!VideoId.matches(id)) throw IOException("Invalid video ID.")
+        val now = System.currentTimeMillis()
+        val result = streams.compute(id) { _, saved ->
+            saved?.takeIf { it.expiresAt > now } ?: readStreams(id, now)
+        } ?: throw IOException("YouTube did not offer a stream.")
+        if (streams.size > 128) streams.entries.removeIf { it.value.expiresAt <= now }
+        return result
+    }
+
+    private fun readStreams(id: String, now: Long): Streams {
+        val client = baseClient("VISIONOS", "1.02", webClient(MUSIC_ORIGIN).visitor)
+            .put("deviceMake", "Apple")
+            .put("deviceModel", "RealityDevice17,1")
+            .put("osName", "visionOS")
+            .put("osVersion", "26.5.23O471")
+            .put("userAgent", AUDIO_UA)
+        val response = call(VIDEO_ORIGIN, "player", "101", client, AUDIO_UA, JSONObject().put("videoId", id))
+        val status = response.optJSONObject("playabilityStatus")
+        if (status?.optString("status") != "OK") {
+            throw IOException(status?.optString("reason")?.takeIf(String::isNotBlank)
+                ?: "YouTube is unable to play this video.")
+        }
+        val formats = response.path("streamingData")?.optJSONArray("adaptiveFormats").objects().toList()
+        val audio = listOf(140, 139).firstNotNullOfOrNull { itag ->
+            formats.filter { it.optInt("itag") == itag }.mapNotNull { format ->
+                format.mediaUri()?.let { it to (format.path("audioTrack")?.optBoolean("audioIsDefault") == true) }
+            }.maxByOrNull { if (it.second) 1 else 0 }?.first
+        }
+        val video = formats.asSequence().filter {
+            val mime = it.optString("mimeType")
+            mime.startsWith("video/mp4") && mime.contains("avc1") && it.optInt("height") in 1..720
+        }.sortedWith(compareByDescending<JSONObject> { it.optInt("height") }.thenBy { it.optInt("fps", 30) })
+            .firstNotNullOfOrNull { it.mediaUri() }
+        val details = response.optJSONObject("videoDetails")
+        val track = Track(
+            id, details?.optString("title")?.ifBlank { null } ?: "YouTube video",
+            details?.optString("author")?.ifBlank { null } ?: "YouTube",
+            details?.optJSONObject("thumbnail").cover(), isVideo = true,
+        )
+        val expiry = listOfNotNull(audio, video).mapNotNull {
+            it.getQueryParameter("expire")?.toLongOrNull()?.times(1_000)
+        }.minOrNull()
+        return Streams(track, audio, video, minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))
+    }
+
+    private fun JSONObject.mediaUri(): Uri? = Uri.parse(optString("url")).takeIf {
+        it.scheme == "https" && it.host?.endsWith(".googlevideo.com") == true
+    }
+
+    private fun linkedVideoId(value: String): String? {
+        val uri = Uri.parse(if ("://" in value) value else "https://$value")
+        if (uri.scheme !in setOf("http", "https")) return null
+        val segments = uri.pathSegments
+        val id = when (uri.host?.lowercase(Locale.ROOT)) {
+            "youtu.be", "www.youtu.be" -> segments.firstOrNull()
+            "youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com" -> {
+                when (segments.firstOrNull()) {
+                    "watch" -> uri.getQueryParameter("v")
+                    "shorts", "live", "embed" -> segments.getOrNull(1)
+                    else -> null
+                }
+            }
+            else -> null
+        }
+        return id?.takeIf(VideoId::matches)
+    }
+
+    private fun webCall(origin: String, endpoint: String, payload: JSONObject): JSONObject {
+        val web = webClient(origin)
+        val music = origin == MUSIC_ORIGIN
+        return call(origin, endpoint, if (music) "67" else "1",
+            baseClient(if (music) "WEB_REMIX" else "WEB", web.version, web.visitor), WEB_UA, payload)
+    }
+
+    private fun webClient(origin: String): WebClient {
+        val now = System.currentTimeMillis()
+        return webClients.compute(origin) { _, saved ->
+            saved?.takeIf { it.until > now } ?: readWebClient(origin, now)
+        }!!
+    }
+
+    private fun readWebClient(origin: String, now: Long): WebClient {
+        val request = Request.Builder().url("$origin/").header("User-Agent", WEB_UA)
+            .header("Cookie", CONSENT).build()
+        val fallback = if (origin == MUSIC_ORIGIN) "1.20261124.13.00" else "2.20261125.01.00"
+        return try {
+            val html = execute(request)
+            val version = CLIENT_VERSION.find(html)?.groupValues?.get(1) ?: fallback
+            val visitor = VISITOR.find(html)?.groupValues?.get(1).orEmpty()
+            WebClient(version, visitor, now + 6 * 60 * 60 * 1_000)
+        } catch (_: IOException) {
+            WebClient(fallback, webClients[origin]?.visitor.orEmpty(), now + 60_000)
+        }
+    }
+
+    private fun call(
+        origin: String,
+        endpoint: String,
+        numericClient: String,
+        client: JSONObject,
+        userAgent: String,
+        body: JSONObject,
+    ): JSONObject {
+        val context = JSONObject().put("client", client)
+        val request = Request.Builder()
+            .url("$origin/youtubei/v1/$endpoint?prettyPrint=false")
+            .header("User-Agent", userAgent)
+            .header("Origin", origin)
+            .header("Referer", "$origin/")
+            .header("X-YouTube-Client-Name", numericClient)
+            .header("X-YouTube-Client-Version", client.getString("clientVersion"))
+            .post(body.put("context", context).toString().toRequestBody(JSON))
+        val visitor = client.optString("visitorData")
+        if (visitor.isNotBlank()) request.header("X-Goog-Visitor-Id", visitor)
+        if (numericClient != "101") request.header("Cookie", CONSENT)
+        return try {
+            JSONObject(execute(request.build()))
+        } catch (error: org.json.JSONException) {
+            throw IOException("YouTube returned an unreadable response.", error)
+        }
+    }
+
+    private fun execute(request: Request): String = http.newCall(request).execute().use {
+        if (!it.isSuccessful) throw IOException("YouTube responded with HTTP ${it.code}.")
+        it.body?.string() ?: throw IOException("YouTube returned an empty response.")
+    }
+
+    private fun baseClient(name: String, version: String, visitor: String) = JSONObject()
+        .put("clientName", name).put("clientVersion", version)
+        .put("hl", "en").put("gl", region())
+        .apply { if (visitor.isNotBlank()) put("visitorData", visitor) }
+
+    private fun continuationBody(token: String) = JSONObject().put("continuation", token)
+    private fun region() = Locale.getDefault().country.ifBlank { "US" }
+
+    private inline fun <T> requestPage(load: () -> T): Result<T> = try {
+        Result.success(load())
+    } catch (error: IOException) {
+        Result.failure(error)
+    }
+
+    private data class WebClient(val version: String, val visitor: String, val until: Long)
+    private data class Streams(val track: Track, val audio: Uri?, val video: Uri?, val expiresAt: Long)
+
+    companion object {
+        const val AUDIO_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"
+        private const val WEB_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36"
+        private const val MUSIC_ORIGIN = "https://music.youtube.com"
+        private const val VIDEO_ORIGIN = "https://www.youtube.com"
+        private const val CONSENT = "SOCS=CAISAiAD"
+        private val CLIENT_VERSION = Regex(""""INNERTUBE_CLIENT_VERSION"\s*:\s*"([^"]+)"""")
+        private val VISITOR = Regex(""""VISITOR_DATA"\s*:\s*"([^"]+)"""")
+        private val JSON = "application/json".toMediaType()
+    }
+}

@@ -1,0 +1,298 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.taikoris.rhythmos
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.LibraryMusic
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.media3.exoplayer.offline.Download
+import kotlinx.coroutines.delay
+
+class MainActivity : ComponentActivity() {
+    private val library by viewModels<MusicViewModel>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
+        if (savedInstanceState == null) library.handleIntent(intent)
+        setContent { RhythmosTheme { MusicApp(library) } }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        library.handleIntent(intent)
+    }
+}
+
+internal val Background = Color(0xFF181512)
+internal val Surface = Color(0xFF27211C)
+internal val Raised = Color(0xFF382C24)
+internal val Ink = Color(0xFFF9EFE5)
+internal val Secondary = Color(0xFFCCBCAE)
+internal val Amber = Color(0xFFFFBF80)
+internal val OnAmber = Color(0xFF312013)
+internal val Outline = Color(0xFF76675B)
+
+@OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
+private val Instrument = FontFamily(
+    Font(R.font.instrument_sans, weight = FontWeight.Normal, variationSettings = FontVariation.Settings(FontVariation.weight(400))),
+    Font(R.font.instrument_sans, weight = FontWeight.Medium, variationSettings = FontVariation.Settings(FontVariation.weight(500))),
+    Font(R.font.instrument_sans, weight = FontWeight.SemiBold, variationSettings = FontVariation.Settings(FontVariation.weight(600))),
+    Font(R.font.instrument_sans, weight = FontWeight.Bold, variationSettings = FontVariation.Settings(FontVariation.weight(700))),
+)
+
+@Composable
+private fun RhythmosTheme(content: @Composable () -> Unit) {
+    val colors = darkColorScheme(
+        primary = Amber, onPrimary = OnAmber,
+        primaryContainer = Raised, onPrimaryContainer = Ink,
+        secondary = Secondary, onSecondary = Background,
+        background = Background, onBackground = Ink,
+        surface = Surface, onSurface = Ink, onSurfaceVariant = Secondary,
+        surfaceContainer = Surface, surfaceContainerHigh = Raised,
+        outline = Outline, outlineVariant = Raised,
+        error = Color(0xFFFFB4A8),
+    )
+    val base = Typography()
+    MaterialTheme(
+        colorScheme = colors,
+        typography = base.copy(
+            displaySmall = TextStyle(fontFamily = Instrument, color = Ink, fontSize = 41.sp,
+                lineHeight = 47.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.6).sp),
+            headlineSmall = base.headlineSmall.copy(fontFamily = Instrument, fontWeight = FontWeight.Bold),
+            titleLarge = base.titleLarge.copy(fontFamily = Instrument, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
+            titleMedium = base.titleMedium.copy(fontFamily = Instrument, fontWeight = FontWeight.SemiBold),
+            bodyLarge = base.bodyLarge.copy(fontFamily = Instrument),
+            bodyMedium = base.bodyMedium.copy(fontFamily = Instrument),
+            bodySmall = base.bodySmall.copy(fontFamily = Instrument),
+            labelLarge = base.labelLarge.copy(fontFamily = Instrument, fontWeight = FontWeight.SemiBold),
+        ),
+        content = content,
+    )
+}
+
+private enum class Page(val label: String, val icon: ImageVector) {
+    Discover("Discover", Icons.Outlined.Explore),
+    Search("Search", Icons.Outlined.Search),
+    Library("Library", Icons.Outlined.LibraryMusic),
+}
+
+internal enum class Collection(val label: String) {
+    Liked("Liked"), Downloads("Downloads"), Playlists("Playlists"), Device("On this device"),
+}
+
+@Composable
+private fun MusicApp(model: MusicViewModel) {
+    var page by rememberSaveable { mutableStateOf(Page.Discover) }
+    var collection by rememberSaveable { mutableStateOf(Collection.Liked) }
+    var playlistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var actions by remember { mutableStateOf<Track?>(null) }
+    var addingToPlaylist by remember { mutableStateOf<Track?>(null) }
+    var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var timerOpen by rememberSaveable { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val activity = androidx.compose.ui.platform.LocalContext.current
+    val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        model.importFiles(it)
+    }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
+
+    fun save(track: Track) {
+        model.addDownload(track)
+        if (Build.VERSION.SDK_INT >= 33 && !hasRequestedPermission &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            hasRequestedPermission = true
+            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
+
+    val message = model.message
+    LaunchedEffect(message) {
+        if (message != null) {
+            snackbar.showSnackbar(message)
+            model.clearMessage()
+        }
+    }
+    val downloadRequest = model.downloadsRequested
+    LaunchedEffect(downloadRequest) {
+        if (downloadRequest) {
+            model.playerOpen = false
+            page = Page.Library
+            collection = Collection.Downloads
+            playlistId = null
+            model.closeGroup()
+            model.handledDownloadsRequest()
+        }
+    }
+    val activeDownloads = model.offline.any { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
+    LaunchedEffect(activeDownloads) {
+        while (activeDownloads) {
+            delay(450)
+            model.refreshProgress()
+        }
+    }
+    val nowPlaying = model.playback.track
+    val fullscreen = model.playerOpen && nowPlaying != null
+    val catalogGroup = model.catalogGroup
+    val viewingPlaylist = page == Page.Library && collection == Collection.Playlists && playlistId != null
+    BackHandler(fullscreen || catalogGroup != null || page != Page.Discover) {
+        when {
+            fullscreen -> model.playerOpen = false
+            catalogGroup != null -> model.closeGroup()
+            viewingPlaylist -> playlistId = null
+            else -> page = Page.Discover
+        }
+    }
+
+    Scaffold(
+        containerColor = Background,
+        snackbarHost = { SnackbarHost(snackbar) },
+        bottomBar = {
+            if (!fullscreen) {
+                Column(Modifier.fillMaxWidth().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (nowPlaying != null) {
+                        MiniPlayer(
+                            nowPlaying, model.playback, model::toggle, { model.playerOpen = true },
+                            Modifier.widthIn(max = 760.dp).padding(horizontal = 12.dp),
+                        )
+                    }
+                    NavigationBar(containerColor = Background) {
+                        for (destination in Page.entries) {
+                            NavigationBarItem(
+                                selected = page == destination,
+                                onClick = { model.closeGroup(); page = destination },
+                                icon = { Icon(destination.icon, contentDescription = null) },
+                                label = { Text(destination.label) },
+                                colors = NavigationBarItemDefaults.colors(
+                                    indicatorColor = Raised, selectedIconColor = Amber, selectedTextColor = Ink,
+                                    unselectedIconColor = Secondary, unselectedTextColor = Secondary,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+            val content = Modifier.widthIn(max = 760.dp).fillMaxSize()
+            if (fullscreen) {
+                NowPlaying(
+                    track = nowPlaying, model = model, close = { model.playerOpen = false },
+                    queue = { queueOpen = true }, timer = { timerOpen = true },
+                    actions = { actions = nowPlaying }, modifier = content,
+                )
+            } else if (catalogGroup != null) {
+                CatalogGroupScreen(catalogGroup, model, { actions = it }, content)
+            } else when (page) {
+                Page.Discover -> DiscoverScreen(
+                    model, { actions = it },
+                    { query ->
+                        model.search(query, immediate = true, filter = SearchFilter.Songs)
+                        page = Page.Search
+                    },
+                    { page = Page.Search }, content,
+                )
+                Page.Search -> SearchScreen(model, { actions = it }, content)
+                Page.Library -> LibraryScreen(
+                    model, collection, { collection = it; playlistId = null },
+                    playlistId, { playlistId = it }, model::play, { actions = it },
+                    { importFiles.launch(arrayOf("audio/*")) },
+                    { page = Page.Search },
+                    content,
+                )
+            }
+        }
+    }
+
+    actions?.let { track ->
+        val currentPlaylistId = playlistId?.takeIf { viewingPlaylist && !fullscreen }
+        TrackActions(
+            track = track, favorite = model.favorites.any { it.id == track.id },
+            download = model.offline.firstOrNull { it.track.id == track.id },
+            close = { actions = null },
+            onFavorite = { model.toggleFavorite(track) },
+            onPlayNext = { model.playNext(track) },
+            onWatch = if (track.localUri == null && !fullscreen) {
+                { model.watch(listOf(track), 0) }
+            } else null,
+            onAddToPlaylist = { addingToPlaylist = track },
+            onRemoveFromPlaylist = currentPlaylistId?.let { id ->
+                { model.removeFromPlaylist(id, track.id) }
+            },
+            onDownload = { save(track) },
+            onRemove = { model.removeDownload(track) },
+        )
+    }
+    addingToPlaylist?.let { AddToPlaylistSheet(it, model) { addingToPlaylist = null } }
+    if (queueOpen) {
+        QueueSheet(model.playback, { queueOpen = false }, model::shuffleUpcoming, model::removeFromQueue) {
+            model.jumpTo(it)
+            queueOpen = false
+        }
+    }
+    if (timerOpen) {
+        SleepTimerSheet(
+            deadline = model.sleepDeadline,
+            close = { timerOpen = false },
+            start = model::startSleepTimer,
+            cancel = model::cancelSleepTimer,
+        )
+    }
+}

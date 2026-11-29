@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">Rhythmos</string>
+    <string name="download_channel">Music downloads</string>
+    <string name="download_channel_description">Progress of music you save for offline listening</string>
+</resources>

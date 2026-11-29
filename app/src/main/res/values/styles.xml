@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.Rhythmos" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#181512</item>
+        <item name="android:colorAccent">#FFBF80</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>
