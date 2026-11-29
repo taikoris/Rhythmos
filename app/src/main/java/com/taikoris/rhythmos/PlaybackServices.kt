@@ -6,97 +6,120 @@ import android.app.Application
 import android.app.Notification
 import android.app.PendingIntent
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Uri
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.exoplayer.offline.Download
+import androidx.media3.exoplayer.offline.DefaultDownloadIndex
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import androidx.media3.exoplayer.offline.DownloadService
 import androidx.media3.exoplayer.scheduler.Scheduler
+import androidx.media3.exoplayer.scheduler.Requirements
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import okhttp3.OkHttpClient
 
 class RhythmosApp : Application() {
     internal val catalog = MusicCatalog()
     internal val sleepTimer by lazy { PlaybackSleepTimer() }
+    internal val streamingSettings by lazy { StreamingSettings(this) }
+    internal val savedAudio by lazy { SavedAudio(this) }
     private val database by lazy { StandaloneDatabaseProvider(this) }
     private val offlineCache by lazy {
         SimpleCache(File(filesDir, "music"), NoOpCacheEvictor(), database)
     }
-    private val audioUpstream by lazy {
-        val network = DefaultHttpDataSource.Factory()
+    private val http by lazy {
+        DefaultHttpDataSource.Factory()
             .setUserAgent(MusicCatalog.AUDIO_UA)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
-        val upstream = DefaultDataSource.Factory(this, network)
-        ResolvingDataSource.Factory(upstream) { spec ->
-            if (spec.uri.host != Track.STREAM_HOST) spec
-            else {
-                val file = spec.uri.lastPathSegment.orEmpty()
-                spec.withUri(catalog.streamUri(file.substringBeforeLast('.'), file.endsWith(".mp4")))
-            }
-        }
     }
+    private fun resolveStream(uri: Uri): Uri {
+        if (uri.host != Track.STREAM_HOST) return uri
+        val file = uri.lastPathSegment.orEmpty()
+        val id = file.substringBefore('.')
+        if (file.endsWith(".mp4")) {
+            val height = file.substringAfter('.').substringBefore('.').toIntOrNull() ?: 360
+            return catalog.videoUri(id, height)
+        }
+        return catalog.streamUri(id, lowBandwidth = file.endsWith(".low.m4a"))
+    }
+    private fun upstream(readSavedAudio: Boolean, network: HttpDataSource.Factory = http) = ResolvingDataSource.Factory(
+        DefaultDataSource.Factory(this, network),
+    ) { spec ->
+        val uri = spec.uri
+        val file = uri.lastPathSegment.orEmpty()
+        val saved = if (readSavedAudio && uri.host == Track.STREAM_HOST && file.endsWith(".m4a")) {
+            savedAudio.find(file.substringBefore('.'))
+        } else null
+        spec.withUri(saved ?: resolveStream(uri))
+    }
+    private val streamingUpstream by lazy { upstream(readSavedAudio = true) }
     internal val downloads by lazy {
-        DownloadManager(
-            this, database, offlineCache, audioUpstream,
-            Executors.newFixedThreadPool(2),
-        ).apply {
-            maxParallelDownloads = 2
+        val client = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS).build()
+        val downloadHttp = OkHttpDataSource.Factory(client).setUserAgent(MusicCatalog.AUDIO_UA)
+        val source = CacheDataSource.Factory().setCache(offlineCache)
+            .setUpstreamDataSourceFactory(upstream(readSavedAudio = false, network = downloadHttp))
+        val workers = Executors.newFixedThreadPool(3)
+        val probe = client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
+        val connectivity = getSystemService(ConnectivityManager::class.java)
+        DownloadManager(this, DefaultDownloadIndex(database)) { request ->
+            AudioDownloader(request, offlineCache, source, downloadHttp, probe, workers,
+                { connectivity?.activeNetwork != null && !connectivity.isActiveNetworkMetered },
+                ::resolveStream, catalog::forgetStream, savedAudio,
+            )
+        }.apply {
+            maxParallelDownloads = 3
+            requirements = downloadRequirements()
             resumeDownloads()
         }
     }
 
-    internal fun mediaSourceFactory() = CatalogMediaSourceFactory(DefaultMediaSourceFactory(
+    internal fun downloadRequirements() = Requirements(
+        if (streamingSettings.wifiDownloads) Requirements.NETWORK_UNMETERED else Requirements.NETWORK,
+    )
+
+    internal fun hasCachedDownload(download: Download) = savedAudio.cachedLength(download.request, offlineCache) > 0
+
+    internal fun publishDownload(id: String) {
+        val download = downloads.downloadIndex.getDownload(id)?.takeIf { it.state == Download.STATE_COMPLETED }
+            ?: throw IOException("The download is no longer available.")
+        savedAudio.publishCached(download.request, offlineCache)
+    }
+
+    internal fun audioSourceFactory() = DefaultMediaSourceFactory(
         CacheDataSource.Factory()
             .setCache(offlineCache)
             .setCacheWriteDataSinkFactory(null)
-            .setUpstreamDataSourceFactory(audioUpstream)
+            .setUpstreamDataSourceFactory(streamingUpstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    ))
-}
+    ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
 
-internal class CatalogMediaSourceFactory(private val delegate: DefaultMediaSourceFactory) : MediaSource.Factory {
-    override fun createMediaSource(mediaItem: MediaItem): MediaSource {
-        val audio = delegate.createMediaSource(mediaItem)
-        if (!Track.isWatching(mediaItem)) return audio
-        val track = Track.fromItem(mediaItem)?.takeIf {
-            it.localUri == null && VideoId.matches(it.id) && mediaItem.localConfiguration?.uri == it.watchUri
-        } ?: return audio
-        val video = mediaItem.buildUpon()
-            .setUri(track.videoUri)
-            .setCustomCacheKey(null)
-            .setMimeType(MimeTypes.VIDEO_MP4)
-            .build()
-        return MergingMediaSource(true, true, audio, delegate.createMediaSource(video))
-    }
-
-    override fun getSupportedTypes(): IntArray = delegate.supportedTypes
-
-    override fun setDrmSessionManagerProvider(provider: DrmSessionManagerProvider): MediaSource.Factory =
-        apply { delegate.setDrmSessionManagerProvider(provider) }
-
-    override fun setLoadErrorHandlingPolicy(policy: LoadErrorHandlingPolicy): MediaSource.Factory =
-        apply { delegate.setLoadErrorHandlingPolicy(policy) }
+    internal fun videoSourceFactory() = DefaultMediaSourceFactory(streamingUpstream)
+        .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
 }
 
 class PlaybackService : MediaSessionService() {
@@ -106,7 +129,14 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val app = application as RhythmosApp
         val player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(app.mediaSourceFactory())
+            .setMediaSourceFactory(app.audioSourceFactory())
+            .setBandwidthMeter(app.streamingSettings.bandwidthMeter)
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMsForStreaming(30_000, 90_000, 1_500, 5_000)
+                    .setPrioritizeTimeOverSizeThresholdsForStreaming(true)
+                    .build(),
+            )
             .setAudioAttributes(
                 AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                     .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(),

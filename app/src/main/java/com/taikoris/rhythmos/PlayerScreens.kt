@@ -3,7 +3,6 @@
 package com.taikoris.rhythmos
 
 import android.os.SystemClock
-import android.view.LayoutInflater
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -40,12 +39,14 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.Repeat
 import androidx.compose.material.icons.outlined.RepeatOne
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.SkipPrevious
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,12 +56,18 @@ import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -75,58 +82,79 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.offline.Download
-import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.delay
 
 @Composable
 internal fun MiniPlayer(
     track: Track,
-    playback: Playback,
-    toggle: () -> Unit,
+    model: MusicViewModel,
     open: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    Row(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(Raised).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    val playback = model.playback
+    var progress by remember(track.id) { mutableFloatStateOf(0f) }
+    LaunchedEffect(track.id, playback.playing, playback.buffering) {
+        do {
+            val duration = model.duration()
+            progress = if (duration > 0) (model.position().toFloat() / duration).coerceIn(0f, 1f) else 0f
+            if (!playback.playing && !playback.buffering) break
+            delay(450)
+        } while (true)
+    }
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Raised)) {
         Row(
-            Modifier.weight(1f)
-                .heightIn(min = 64.dp)
-                .clickable(onClickLabel = "Open Now Playing", role = Role.Button, onClick = open)
-                .padding(6.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Artwork(track, Modifier.size(43.dp).clip(RoundedCornerShape(7.dp)))
-            Column(Modifier.weight(1f)) {
-                Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(
-                    playback.error ?: track.artist,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (playback.error == null) Secondary else MaterialTheme.colorScheme.error,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                Modifier.weight(1f).heightIn(min = 60.dp)
+                    .clickable(onClickLabel = "Open Now Playing", role = Role.Button, onClick = open)
+                    .padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Artwork(track, Modifier.size(43.dp).clip(RoundedCornerShape(7.dp)))
+                Column(Modifier.weight(1f)) {
+                    Text(track.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        playback.error ?: track.artist,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (playback.error == null) Secondary else MaterialTheme.colorScheme.error,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            IconButton(onClick = model::toggle) {
+                if (playback.buffering) {
+                    CircularProgressIndicator(
+                        Modifier.size(20.dp).semantics { contentDescription = "Buffering audio. Tap to pause" },
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    Icon(playbackIcon(playback), playbackLabel(playback), tint = Amber)
+                }
             }
         }
-        IconButton(onClick = toggle) {
-            if (playback.buffering) {
-                CircularProgressIndicator(Modifier.size(20.dp).semantics { contentDescription = "Buffering. Tap to pause" }, strokeWidth = 2.dp)
-            } else {
-                Icon(playbackIcon(playback), playbackLabel(playback), tint = Amber)
-            }
-        }
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier.fillMaxWidth().height(2.dp),
+            color = Amber,
+            trackColor = Outline.copy(alpha = .23f),
+            gapSize = 0.dp,
+            drawStopIndicator = {},
+        )
     }
 }
 
@@ -140,8 +168,11 @@ internal fun NowPlaying(
     actions: () -> Unit,
     modifier: Modifier,
 ) {
-    Column(modifier.padding(horizontal = 20.dp)) {
-        val watching = model.playback.watching
+    Column(
+        modifier.background(Brush.verticalGradient(listOf(Raised, Background), endY = 850f))
+            .padding(horizontal = 20.dp),
+    ) {
+        val watching = model.watchingVideo && track.localUri == null
         val artworkAspect = if (watching) 16f / 9f else 1f
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 6.dp),
@@ -149,7 +180,10 @@ internal fun NowPlaying(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = close) { Icon(Icons.Outlined.ExpandMore, "Close Now Playing") }
-            Text("Now playing", style = MaterialTheme.typography.titleMedium)
+            Text(
+                "Now playing", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
             Row {
                 IconButton(onClick = timer) {
                     val active = model.sleepDeadline > 0
@@ -159,6 +193,27 @@ internal fun NowPlaying(
                     )
                 }
                 IconButton(onClick = actions) { Icon(Icons.Outlined.MoreHoriz, "Options for ${track.title}") }
+            }
+        }
+        if (track.localUri == null) {
+            SingleChoiceSegmentedButtonRow(
+                Modifier.align(Alignment.CenterHorizontally).widthIn(max = 320.dp)
+                    .fillMaxWidth().padding(bottom = 12.dp),
+            ) {
+                for (index in 0..1) {
+                    val video = index == 1
+                    SegmentedButton(
+                        shape = SegmentedButtonDefaults.itemShape(index, 2),
+                        onClick = { model.selectVideo(video) },
+                        selected = watching == video,
+                        icon = { Icon(if (video) Icons.Outlined.Videocam else Icons.Outlined.Headphones, null) },
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = Amber, activeContentColor = OnAmber,
+                            activeBorderColor = Amber, inactiveContainerColor = Surface,
+                            inactiveContentColor = Ink, inactiveBorderColor = Outline.copy(alpha = .56f),
+                        ),
+                    ) { Text(if (video) "Video" else "Audio") }
+                }
             }
         }
         BoxWithConstraints(Modifier.weight(1f)) {
@@ -196,18 +251,8 @@ internal fun NowPlaying(
 
 @Composable
 private fun PlaybackArtwork(track: Track, model: MusicViewModel, modifier: Modifier) {
-    if (model.playback.watching && model.playback.error == null) {
-        AndroidView(
-            factory = { context ->
-                LayoutInflater.from(context).inflate(R.layout.rhythmos_video, null) as PlayerView
-            },
-            modifier = modifier,
-            onRelease = { it.player = null },
-            update = { view ->
-                val player = model.videoPlayer
-                if (view.player != player) view.player = player
-            },
-        )
+    if (model.watchingVideo && track.localUri == null && model.playback.error == null) {
+        VideoSurface(track, model, modifier)
     } else {
         Artwork(track, modifier)
     }
@@ -264,6 +309,11 @@ private fun PlayingControls(
             },
             enabled = duration > 0,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Playback position" },
+            colors = SliderDefaults.colors(
+                thumbColor = Amber,
+                activeTrackColor = Amber,
+                inactiveTrackColor = Outline.copy(alpha = .33f),
+            ),
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(timeLabel(if (seeking) (seekFraction * duration).toLong() else position), style = MaterialTheme.typography.bodySmall, color = Secondary)
@@ -306,13 +356,6 @@ private fun PlayingControls(
             }
             IconButton(onClick = queue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Play queue", tint = Secondary) }
         }
-        if (track.localUri == null) {
-            TextButton(onClick = model::switchVideo, modifier = Modifier.align(Alignment.CenterHorizontally)) {
-                Icon(if (playback.watching) Icons.Outlined.Headphones else Icons.Outlined.Videocam, null)
-                Spacer(Modifier.width(8.dp))
-                Text(if (playback.watching) "Audio only" else "Watch video")
-            }
-        }
     }
 }
 
@@ -343,12 +386,21 @@ internal fun TrackActions(
     onFavorite: () -> Unit,
     onPlayNext: () -> Unit,
     onWatch: (() -> Unit)?,
+    onSettings: (() -> Unit)?,
     onAddToPlaylist: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)?,
     onDownload: () -> Unit,
+    onPauseDownload: () -> Unit,
+    onResumeDownload: () -> Unit,
+    onPublishDownload: () -> Unit,
+    onRadio: (() -> Unit)?,
     onRemove: () -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = close, containerColor = Surface) {
+    ModalBottomSheet(
+        onDismissRequest = close,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = Surface,
+    ) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 12.dp),
         ) {
@@ -363,9 +415,39 @@ internal fun TrackActions(
                     Text(track.artist, color = Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (track.localUri == null) {
+                when (download?.state) {
+                    null -> SheetAction(Icons.Outlined.Download, if (track.isVideo) "Download audio" else "Download") {
+                        close()
+                        onDownload()
+                    }
+                    Download.STATE_FAILED -> SheetAction(Icons.Outlined.Refresh, "Retry download") { close(); onDownload() }
+                    Download.STATE_COMPLETED -> {
+                        if (!download.published) {
+                            SheetAction(Icons.Outlined.Download, "Save to Downloads") { close(); onPublishDownload() }
+                        }
+                        SheetAction(Icons.Outlined.DeleteOutline, "Remove download") { close(); onRemove() }
+                    }
+                    Download.STATE_REMOVING -> Text(
+                        "Removing download", color = Secondary, modifier = Modifier.padding(20.dp),
+                    )
+                    else -> {
+                        if (download.state == Download.STATE_STOPPED) {
+                            SheetAction(Icons.Filled.PlayArrow, "Resume download") { close(); onResumeDownload() }
+                        } else {
+                            SheetAction(Icons.Filled.Pause, "Pause download") { close(); onPauseDownload() }
+                        }
+                        SheetAction(Icons.Outlined.DeleteOutline, "Cancel download") { close(); onRemove() }
+                    }
+                }
+            }
             SheetAction(Icons.AutoMirrored.Outlined.PlaylistPlay, "Play next") { close(); onPlayNext() }
+            if (onRadio != null) SheetAction(Icons.Outlined.Radio, "Start song radio") { close(); onRadio() }
             if (onWatch != null) {
                 SheetAction(Icons.Outlined.Videocam, "Watch video") { close(); onWatch() }
+            }
+            if (onSettings != null) {
+                SheetAction(Icons.Outlined.Tune, "Playback settings") { close(); onSettings() }
             }
             SheetAction(
                 if (favorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
@@ -374,20 +456,6 @@ internal fun TrackActions(
             SheetAction(Icons.AutoMirrored.Outlined.PlaylistAdd, "Add to playlist") { close(); onAddToPlaylist() }
             if (onRemoveFromPlaylist != null) {
                 SheetAction(Icons.Outlined.DeleteOutline, "Remove from playlist") { close(); onRemoveFromPlaylist() }
-            }
-            if (track.localUri == null) {
-                when (download?.state) {
-                    null -> SheetAction(Icons.Outlined.Download, if (track.isVideo) "Download audio" else "Download") {
-                        close()
-                        onDownload()
-                    }
-                    Download.STATE_FAILED -> SheetAction(Icons.Outlined.Refresh, "Retry download") { close(); onDownload() }
-                    Download.STATE_COMPLETED -> SheetAction(Icons.Outlined.DeleteOutline, "Remove download") { close(); onRemove() }
-                    Download.STATE_REMOVING -> Text(
-                        "Removing download", color = Secondary, modifier = Modifier.padding(20.dp),
-                    )
-                    else -> SheetAction(Icons.Outlined.DeleteOutline, "Cancel download") { close(); onRemove() }
-                }
             }
         }
     }

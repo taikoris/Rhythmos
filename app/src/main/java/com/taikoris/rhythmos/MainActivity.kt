@@ -20,6 +20,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
@@ -27,6 +29,7 @@ import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -48,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -78,14 +82,14 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-internal val Background = Color(0xFF181512)
-internal val Surface = Color(0xFF27211C)
-internal val Raised = Color(0xFF382C24)
-internal val Ink = Color(0xFFF9EFE5)
-internal val Secondary = Color(0xFFCCBCAE)
-internal val Amber = Color(0xFFFFBF80)
-internal val OnAmber = Color(0xFF312013)
-internal val Outline = Color(0xFF76675B)
+internal val Background = Color(0xFF101114)
+internal val Surface = Color(0xFF191B20)
+internal val Raised = Color(0xFF252831)
+internal val Ink = Color(0xFFF5F3EF)
+internal val Secondary = Color(0xFFBEC3CE)
+internal val Amber = Color(0xFFFFC17A)
+internal val OnAmber = Color(0xFF332416)
+internal val Outline = Color(0xFF797F89)
 
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 private val Instrument = FontFamily(
@@ -111,8 +115,8 @@ private fun RhythmosTheme(content: @Composable () -> Unit) {
     MaterialTheme(
         colorScheme = colors,
         typography = base.copy(
-            displaySmall = TextStyle(fontFamily = Instrument, color = Ink, fontSize = 41.sp,
-                lineHeight = 47.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.6).sp),
+            displaySmall = TextStyle(fontFamily = Instrument, color = Ink, fontSize = 37.sp,
+                lineHeight = 43.sp, fontWeight = FontWeight.Bold, letterSpacing = (-1.4).sp),
             headlineSmall = base.headlineSmall.copy(fontFamily = Instrument, fontWeight = FontWeight.Bold),
             titleLarge = base.titleLarge.copy(fontFamily = Instrument, fontWeight = FontWeight.Bold, letterSpacing = (-0.3).sp),
             titleMedium = base.titleMedium.copy(fontFamily = Instrument, fontWeight = FontWeight.SemiBold),
@@ -144,6 +148,7 @@ private fun MusicApp(model: MusicViewModel) {
     var addingToPlaylist by remember { mutableStateOf<Track?>(null) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsOpen by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val activity = androidx.compose.ui.platform.LocalContext.current
     val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -151,9 +156,24 @@ private fun MusicApp(model: MusicViewModel) {
     }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {}
     var hasRequestedPermission by rememberSaveable { mutableStateOf(false) }
+    var onStorageGranted by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val storagePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) onStorageGranted?.invoke()
+        else model.storagePermissionDenied()
+        onStorageGranted = null
+    }
 
-    fun save(track: Track) {
-        model.addDownload(track)
+    fun withStoragePermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT < 29 &&
+            activity.checkSelfPermission(Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED
+        ) {
+            onStorageGranted = action
+            storagePermission.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else action()
+    }
+
+    fun save(tracks: List<Track>) = withStoragePermission {
+        model.addDownloads(tracks)
         if (Build.VERSION.SDK_INT >= 33 && !hasRequestedPermission &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -189,6 +209,7 @@ private fun MusicApp(model: MusicViewModel) {
     }
     val nowPlaying = model.playback.track
     val fullscreen = model.playerOpen && nowPlaying != null
+    val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val catalogGroup = model.catalogGroup
     val viewingPlaylist = page == Page.Library && collection == Collection.Playlists && playlistId != null
     BackHandler(fullscreen || catalogGroup != null || page != Page.Discover) {
@@ -204,15 +225,16 @@ private fun MusicApp(model: MusicViewModel) {
         containerColor = Background,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            if (!fullscreen) {
-                Column(Modifier.fillMaxWidth().imePadding(), horizontalAlignment = Alignment.CenterHorizontally) {
+            if (!fullscreen && !keyboardVisible) {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
                     if (nowPlaying != null) {
                         MiniPlayer(
-                            nowPlaying, model.playback, model::toggle, { model.playerOpen = true },
-                            Modifier.widthIn(max = 760.dp).padding(horizontal = 12.dp),
+                            nowPlaying, model, { model.playerOpen = true },
+                            Modifier.widthIn(max = 760.dp).padding(horizontal = 12.dp, vertical = 6.dp),
                         )
                     }
-                    NavigationBar(containerColor = Background) {
+                    HorizontalDivider(color = Outline.copy(alpha = .22f))
+                    NavigationBar(containerColor = Background, tonalElevation = 0.dp) {
                         for (destination in Page.entries) {
                             NavigationBarItem(
                                 selected = page == destination,
@@ -230,7 +252,7 @@ private fun MusicApp(model: MusicViewModel) {
             }
         },
     ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.TopCenter) {
+        Box(Modifier.fillMaxSize().padding(padding).imePadding(), contentAlignment = Alignment.TopCenter) {
             val content = Modifier.widthIn(max = 760.dp).fillMaxSize()
             if (fullscreen) {
                 NowPlaying(
@@ -247,7 +269,7 @@ private fun MusicApp(model: MusicViewModel) {
                         model.search(query, immediate = true, filter = SearchFilter.Songs)
                         page = Page.Search
                     },
-                    { page = Page.Search }, content,
+                    { page = Page.Search }, { settingsOpen = true }, content,
                 )
                 Page.Search -> SearchScreen(model, { actions = it }, content)
                 Page.Library -> LibraryScreen(
@@ -255,6 +277,7 @@ private fun MusicApp(model: MusicViewModel) {
                     playlistId, { playlistId = it }, model::play, { actions = it },
                     { importFiles.launch(arrayOf("audio/*")) },
                     { page = Page.Search },
+                    ::save, { settingsOpen = true },
                     content,
                 )
             }
@@ -272,11 +295,16 @@ private fun MusicApp(model: MusicViewModel) {
             onWatch = if (track.localUri == null && !fullscreen) {
                 { model.watch(listOf(track), 0) }
             } else null,
+            onSettings = if (fullscreen) ({ settingsOpen = true }) else null,
             onAddToPlaylist = { addingToPlaylist = track },
             onRemoveFromPlaylist = currentPlaylistId?.let { id ->
                 { model.removeFromPlaylist(id, track.id) }
             },
-            onDownload = { save(track) },
+            onDownload = { save(listOf(track)) },
+            onPauseDownload = { model.setDownloadPaused(track, true) },
+            onResumeDownload = { withStoragePermission { model.setDownloadPaused(track, false) } },
+            onPublishDownload = { withStoragePermission { model.publishDownload(track) } },
+            onRadio = if (track.localUri == null) ({ model.startRadio(track) }) else null,
             onRemove = { model.removeDownload(track) },
         )
     }
@@ -294,5 +322,9 @@ private fun MusicApp(model: MusicViewModel) {
             start = model::startSleepTimer,
             cancel = model::cancelSleepTimer,
         )
+    }
+    if (settingsOpen) {
+        PlaybackSettingsSheet(model.dataSaver, model::updateDataSaver, model.wifiDownloads,
+            model::updateWifiDownloads) { settingsOpen = false }
     }
 }

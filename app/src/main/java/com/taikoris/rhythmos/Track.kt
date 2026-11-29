@@ -20,25 +20,22 @@ internal data class Track(
     val uri: Uri
         get() = localUri?.let(Uri::parse) ?: Uri.parse("https://$STREAM_HOST/$id.m4a")
 
-    val videoUri get() = Uri.parse("https://$STREAM_HOST/$id.mp4")
-    val watchUri get() = uri.buildUpon().appendQueryParameter("watch", "1").build()
+    fun videoUri(height: Int) = Uri.parse("https://$STREAM_HOST/$id.$height.mp4")
 
-    fun mediaItem(watch: Boolean = false): MediaItem {
-        val watching = watch && localUri == null
+    fun mediaItem(lowBandwidth: Boolean = false): MediaItem {
+        val playbackUri = if (lowBandwidth && localUri == null) {
+            Uri.parse("https://$STREAM_HOST/$id.low.m4a")
+        } else uri
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setArtworkUri(artwork?.let(Uri::parse))
-            .setMediaType(if (watching) MediaMetadata.MEDIA_TYPE_VIDEO else MediaMetadata.MEDIA_TYPE_MUSIC)
-            .setExtras(Bundle().apply {
-                putString(TRACK_EXTRA, toJson().toString())
-                putBoolean(WATCH_EXTRA, watching)
-            })
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setExtras(Bundle().apply { putString(TRACK_EXTRA, toJson().toString()) })
             .build()
         return MediaItem.Builder()
             .setMediaId(id)
-            .setUri(if (watching) watchUri else uri)
-            .setCustomCacheKey(if (watching) uri.toString() else null)
+            .setUri(playbackUri)
             .setMimeType(if (localUri == null) MimeTypes.AUDIO_MP4 else null)
             .setMediaMetadata(metadata)
             .build()
@@ -56,10 +53,6 @@ internal data class Track(
     companion object {
         const val STREAM_HOST = "streams.rhythmos.invalid"
         private const val TRACK_EXTRA = "com.taikoris.rhythmos.TRACK"
-        private const val WATCH_EXTRA = "com.taikoris.rhythmos.WATCH"
-
-        fun isWatching(item: MediaItem?): Boolean =
-            item?.mediaMetadata?.extras?.getBoolean(WATCH_EXTRA) == true
 
         fun fromJson(json: JSONObject): Track = Track(
             json.getString("id"),

@@ -62,6 +62,15 @@ internal fun parseCollection(response: JSONObject): CatalogPage<Track> {
     return CatalogPage(tracks, (shelf ?: scope).continuation())
 }
 
+internal fun parseRadio(response: JSONObject): List<Track> =
+    response.data().renderers("playlistPanelVideoRenderer").mapNotNull { row ->
+        val id = row.optString("videoId").takeIf(VideoId::matches) ?: return@mapNotNull null
+        val title = row.optJSONObject("title").text().takeIf(String::isNotBlank) ?: return@mapNotNull null
+        val artist = row.optJSONObject("shortBylineText").text().ifBlank { "YouTube Music" }
+        Track(id, title, artist, row.optJSONObject("thumbnail").cover(),
+            durationLabel = row.optJSONObject("lengthText").text().ifBlank { null })
+    }.distinctBy(Track::id).toList()
+
 internal fun parseFeed(response: JSONObject): List<CatalogShelf> {
     val scope = response.data()
     return scope.renderers("musicCarouselShelfRenderer", "musicShelfRenderer").mapNotNull { shelf ->

@@ -97,11 +97,23 @@ internal class MusicCatalog {
         return parseCollection(webCall(MUSIC_ORIGIN, "browse", body))
     }
 
+    fun radio(track: Track): List<Track> {
+        val request = JSONObject().put("videoId", track.id).put("playlistId", "RDAMVM${track.id}")
+            .put("isAudioOnly", true).put("enablePersistentPlaylistPanel", true)
+        return parseRadio(webCall(MUSIC_ORIGIN, "next", request)).filter { it.id != track.id }
+    }
+
     @Throws(IOException::class)
-    fun streamUri(id: String, video: Boolean = false): Uri {
+    fun streamUri(id: String, lowBandwidth: Boolean = false): Uri {
         val result = resolve(id)
-        return if (video) result.video ?: throw IOException("YouTube did not offer a compatible video stream.")
-        else result.audio ?: throw IOException("YouTube did not offer an audio stream.")
+        return (if (lowBandwidth) result.lowAudio ?: result.audio else result.audio ?: result.lowAudio)
+            ?: throw IOException("YouTube did not offer an audio stream.")
+    }
+
+    fun videoUri(id: String, maxHeight: Int): Uri {
+        val variants = resolve(id).videos
+        return (variants.firstOrNull { it.height <= maxHeight } ?: variants.lastOrNull())?.uri
+            ?: throw IOException("YouTube did not offer a compatible video stream.")
     }
 
     fun forgetStream(id: String) { streams.remove(id) }
@@ -130,26 +142,28 @@ internal class MusicCatalog {
                 ?: "YouTube is unable to play this video.")
         }
         val formats = response.path("streamingData")?.optJSONArray("adaptiveFormats").objects().toList()
-        val audio = listOf(140, 139).firstNotNullOfOrNull { itag ->
+        fun audio(itag: Int): Uri? =
             formats.filter { it.optInt("itag") == itag }.mapNotNull { format ->
                 format.mediaUri()?.let { it to (format.path("audioTrack")?.optBoolean("audioIsDefault") == true) }
             }.maxByOrNull { if (it.second) 1 else 0 }?.first
-        }
-        val video = formats.asSequence().filter {
+        val audio = audio(140)
+        val lowAudio = audio(139)
+        val videos = formats.asSequence().filter {
             val mime = it.optString("mimeType")
             mime.startsWith("video/mp4") && mime.contains("avc1") && it.optInt("height") in 1..720
         }.sortedWith(compareByDescending<JSONObject> { it.optInt("height") }.thenBy { it.optInt("fps", 30) })
-            .firstNotNullOfOrNull { it.mediaUri() }
+            .mapNotNull { format -> format.mediaUri()?.let { VideoStream(format.optInt("height"), it) } }
+            .distinctBy(VideoStream::height).toList()
         val details = response.optJSONObject("videoDetails")
         val track = Track(
             id, details?.optString("title")?.ifBlank { null } ?: "YouTube video",
             details?.optString("author")?.ifBlank { null } ?: "YouTube",
             details?.optJSONObject("thumbnail").cover(), isVideo = true,
         )
-        val expiry = listOfNotNull(audio, video).mapNotNull {
+        val expiry = (listOfNotNull(audio, lowAudio) + videos.map(VideoStream::uri)).mapNotNull {
             it.getQueryParameter("expire")?.toLongOrNull()?.times(1_000)
         }.minOrNull()
-        return Streams(track, audio, video, minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))
+        return Streams(track, audio, lowAudio, videos, minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))
     }
 
     private fun JSONObject.mediaUri(): Uri? = Uri.parse(optString("url")).takeIf {
@@ -249,7 +263,14 @@ internal class MusicCatalog {
     }
 
     private data class WebClient(val version: String, val visitor: String, val until: Long)
-    private data class Streams(val track: Track, val audio: Uri?, val video: Uri?, val expiresAt: Long)
+    private data class VideoStream(val height: Int, val uri: Uri)
+    private data class Streams(
+        val track: Track,
+        val audio: Uri?,
+        val lowAudio: Uri?,
+        val videos: List<VideoStream>,
+        val expiresAt: Long,
+    )
 
     companion object {
         const val AUDIO_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15"

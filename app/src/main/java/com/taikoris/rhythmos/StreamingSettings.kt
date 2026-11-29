@@ -1,0 +1,54 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.taikoris.rhythmos
+
+import android.content.Context
+import android.net.ConnectivityManager
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
+
+internal class StreamingSettings(context: Context) {
+    private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+    val bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(context)
+
+    var dataSaver by mutableStateOf(preferences.getBoolean("data_saver", false))
+        private set
+    var wifiDownloads by mutableStateOf(preferences.getBoolean("wifi_downloads", false))
+        private set
+
+    fun updateDataSaver(enabled: Boolean) {
+        dataSaver = enabled
+        preferences.edit().putBoolean("data_saver", enabled).apply()
+    }
+
+    fun updateWifiDownloads(enabled: Boolean) {
+        wifiDownloads = enabled
+        preferences.edit().putBoolean("wifi_downloads", enabled).apply()
+    }
+
+    fun preferLowAudio(): Boolean {
+        val connection = connectivity ?: return false
+        return connection.activeNetwork != null &&
+            (dataSaver || connection.isActiveNetworkMetered || estimatedBitsPerSecond() < 450_000)
+    }
+
+    fun videoHeight(): Int {
+        val bandwidth = estimatedBitsPerSecond()
+        return when {
+            bandwidth < 250_000 -> 144
+            dataSaver || bandwidth < 650_000 -> 240
+            bandwidth < 1_500_000 -> 360
+            bandwidth < 3_500_000 -> 480
+            else -> 720
+        }
+    }
+
+    private fun estimatedBitsPerSecond(): Long {
+        val advertised = connectivity?.let { it.getNetworkCapabilities(it.activeNetwork) }
+            ?.linkDownstreamBandwidthKbps?.takeIf { it > 0 }?.times(1_000L) ?: Long.MAX_VALUE
+        return minOf(advertised, bandwidthMeter.bitrateEstimate)
+    }
+}

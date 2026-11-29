@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material3.AlertDialog
@@ -81,12 +82,16 @@ internal fun PlaylistDetail(
     close: () -> Unit,
     actions: (Track) -> Unit,
     search: () -> Unit,
+    save: (List<Track>) -> Unit,
     modifier: Modifier,
 ) {
     var showMenu by remember { mutableStateOf(false) }
     var rename by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var confirmDelete by rememberSaveable(playlist.id) { mutableStateOf(false) }
     val tracks = playlist.tracks
+    val saved = model.offline.filter { it.state != androidx.media3.exoplayer.offline.Download.STATE_FAILED }
+        .map { it.track.id }.toSet()
+    val downloadable = tracks.filter { it.localUri == null && it.id !in saved }
     LazyColumn(modifier, contentPadding = PagePadding) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -129,6 +134,13 @@ internal fun PlaylistDetail(
                             Spacer(Modifier.width(6.dp))
                             Text("Shuffle play")
                         }
+                    }
+                }
+                if (downloadable.isNotEmpty()) {
+                    TextButton(onClick = { save(downloadable) }) {
+                        Icon(Icons.Outlined.Download, null, Modifier.size(19.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Download playlist")
                     }
                 }
                 Spacer(Modifier.height(10.dp))

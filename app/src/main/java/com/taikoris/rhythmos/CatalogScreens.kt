@@ -3,6 +3,7 @@
 package com.taikoris.rhythmos
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -31,6 +32,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AudioFile
 import androidx.compose.material.icons.outlined.Add
@@ -39,9 +41,12 @@ import androidx.compose.material.icons.outlined.DownloadDone
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.FilledIconButton
@@ -50,8 +55,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.snapshotFlow
@@ -70,6 +77,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,42 +89,78 @@ import coil.compose.AsyncImage
 internal val PagePadding = PaddingValues(start = 20.dp, end = 20.dp, top = 10.dp, bottom = 20.dp)
 private val Moods = listOf("Lo-fi", "Indie", "Bangla", "Focus")
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DiscoverScreen(
     model: MusicViewModel,
     actions: (Track) -> Unit,
     browse: (String) -> Unit,
     search: () -> Unit,
+    settings: () -> Unit,
     modifier: Modifier,
 ) {
     val recent = model.recent
     val shelves = model.discoverShelves
-    LaunchedEffect(Unit) {
-        if (shelves.isEmpty()) model.loadDiscover()
+    val feature = shelves.firstOrNull { shelf ->
+        shelf.title.contains("release", ignoreCase = true) || shelf.title.contains("album", ignoreCase = true)
+    }?.items?.filterIsInstance<CatalogGroup>()?.firstOrNull { it.artwork != null }
+    LaunchedEffect(Unit) { model.loadDiscover() }
+    LaunchedEffect(recent, model.favorites) { model.updateRecommendations() }
+    PullToRefreshBox(
+        isRefreshing = model.discoverBusy,
+        onRefresh = model::refreshDiscover,
+        modifier = modifier,
+    ) {
+        DiscoverFeed(model, actions, browse, search, settings, feature)
     }
-    LazyColumn(modifier, contentPadding = PagePadding) {
+}
+
+@Composable
+private fun DiscoverFeed(
+    model: MusicViewModel,
+    actions: (Track) -> Unit,
+    browse: (String) -> Unit,
+    search: () -> Unit,
+    settings: () -> Unit,
+    feature: CatalogGroup?,
+) {
+    val recent = model.recent
+    val shelves = model.discoverShelves
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PagePadding) {
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     androidx.compose.foundation.Image(
                         painterResource(R.drawable.ic_rhythmos), null,
                         modifier = Modifier.size(35.dp).clip(CircleShape),
                     )
                     Spacer(Modifier.width(8.dp))
-                    Text("Rhythmos", style = MaterialTheme.typography.titleLarge)
+                    Text("Rhythmos", style = MaterialTheme.typography.titleLarge, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis)
                 }
-                IconButton(onClick = search) { Icon(Icons.Outlined.Search, "Search music") }
+                Row {
+                    IconButton(onClick = search) { Icon(Icons.Outlined.Search, "Search music") }
+                    IconButton(onClick = model::refreshDiscover) { Icon(Icons.Outlined.Refresh, "Refresh Discover") }
+                    IconButton(onClick = settings) { Icon(Icons.Outlined.Tune, "Playback settings") }
+                }
             }
             Spacer(Modifier.height(14.dp))
             Text("Discover", style = MaterialTheme.typography.displaySmall)
             Spacer(Modifier.height(12.dp))
+            if (feature != null) {
+                FeaturedAlbum(feature) { model.openGroup(feature) }
+                Spacer(Modifier.height(14.dp))
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (mood in Moods) MoodChip(mood) { browse(moodSearch(mood)) }
             }
+        }
+        if (model.recommendations.isNotEmpty()) {
+            item("recommendations") { CatalogShelfRow(CatalogShelf("For you", model.recommendations), model) }
         }
         itemsIndexed(shelves, key = { index, shelf -> "$index-${shelf.title}" }) { _, shelf ->
             CatalogShelfRow(shelf, model)
@@ -123,7 +168,7 @@ internal fun DiscoverScreen(
         item {
             when {
                 model.discoverBusy -> CatalogLoading("Loading YouTube Music")
-                model.discoverError -> TextButton(onClick = model::loadDiscover) {
+                model.discoverError -> TextButton(onClick = model::refreshDiscover) {
                     Text("Retry Discover")
                 }
             }
@@ -140,6 +185,29 @@ internal fun DiscoverScreen(
                 TrackRow(track, { model.play(nightDrive, index) }, { actions(track) })
             }
         }
+    }
+}
+
+@Composable
+private fun FeaturedAlbum(album: CatalogGroup, open: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp))
+            .background(Brush.horizontalGradient(listOf(Raised, Surface)))
+            .clickable(onClickLabel = "Open album", role = Role.Button, onClick = open)
+            .padding(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Artwork(album.artwork, Modifier.size(98.dp).clip(RoundedCornerShape(10.dp)))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(album.kind, style = MaterialTheme.typography.labelLarge, color = Amber)
+            Text(album.title, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (album.subtitle.isNotBlank()) {
+                Text(album.subtitle, style = MaterialTheme.typography.bodySmall, color = Secondary,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = Secondary)
     }
 }
 
@@ -182,6 +250,7 @@ private fun FeaturedMix(play: () -> Unit) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun SearchScreen(
     model: MusicViewModel,
@@ -202,36 +271,43 @@ internal fun SearchScreen(
         }
     }
     LazyColumn(modifier, state = list, contentPadding = PagePadding) {
-        item {
-            PageTitle("Search")
-            OutlinedTextField(
-                value = model.query, onValueChange = { model.search(it) },
-                modifier = Modifier.fillMaxWidth(), label = { Text("Songs, videos or YouTube link") },
-                leadingIcon = { Icon(Icons.Outlined.Search, null) },
-                trailingIcon = {
-                    if (model.query.isNotEmpty()) {
-                        IconButton(onClick = { model.search("") }) { Icon(Icons.Outlined.Close, "Clear search") }
-                    }
-                },
-                singleLine = true, shape = RoundedCornerShape(18.dp),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = {
-                    model.search(model.query, immediate = true)
-                    focus.clearFocus()
-                }),
-            )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                for (filter in SearchFilter.entries) {
-                    MoodChip(filter.label, model.searchFilter == filter) {
+        item { PageTitle("Search") }
+        stickyHeader {
+            Column(Modifier.fillMaxWidth().background(Background)) {
+                OutlinedTextField(
+                    value = model.query, onValueChange = { model.search(it) },
+                    modifier = Modifier.fillMaxWidth(), label = { Text("Songs, videos or YouTube link") },
+                    leadingIcon = { Icon(Icons.Outlined.Search, null) },
+                    trailingIcon = {
+                        if (model.query.isNotEmpty()) {
+                            IconButton(onClick = { model.search("") }) { Icon(Icons.Outlined.Close, "Clear search") }
+                        }
+                    },
+                    singleLine = true, shape = RoundedCornerShape(18.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = Surface,
+                        unfocusedContainerColor = Surface,
+                        unfocusedBorderColor = Outline.copy(alpha = .50f),
+                    ),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {
+                        model.search(model.query, immediate = true)
                         focus.clearFocus()
-                        model.filterSearch(filter)
+                    }),
+                )
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    for (filter in SearchFilter.entries) {
+                        MoodChip(filter.label, model.searchFilter == filter) {
+                            focus.clearFocus()
+                            model.filterSearch(filter)
+                        }
                     }
                 }
+                Spacer(Modifier.height(12.dp))
             }
-            Spacer(Modifier.height(12.dp))
         }
         when {
             model.query.isBlank() -> item {
@@ -291,13 +367,18 @@ internal fun LibraryScreen(
     actions: (Track) -> Unit,
     import: () -> Unit,
     search: () -> Unit,
+    save: (List<Track>) -> Unit,
+    settings: () -> Unit,
     modifier: Modifier,
 ) {
+    LaunchedEffect(collection) {
+        if (collection == Collection.Downloads) model.refreshDownloads()
+    }
     val playlist = if (collection == Collection.Playlists) {
         model.playlists.firstOrNull { it.id == playlistId }
     } else null
     if (playlist != null) {
-        PlaylistDetail(playlist, model, { openPlaylist(null) }, actions, search, modifier)
+        PlaylistDetail(playlist, model, { openPlaylist(null) }, actions, search, save, modifier)
         return
     }
     var creatingPlaylist by rememberSaveable { mutableStateOf(false) }
@@ -325,17 +406,20 @@ internal fun LibraryScreen(
                     Spacer(Modifier.width(6.dp))
                     Text("New playlist")
                 }
-            } else if (tracks.isNotEmpty()) {
+            } else if (collection == Collection.Downloads || tracks.isNotEmpty()) {
                 Row(
                     Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = { play(tracks, 0) }) {
-                        Icon(Icons.Filled.PlayArrow, null, Modifier.size(21.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Play all")
+                    if (tracks.isNotEmpty()) {
+                        TextButton(onClick = { play(tracks, 0) }) {
+                            Icon(Icons.Filled.PlayArrow, null, Modifier.size(21.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Play all")
+                        }
                     }
                     if (collection == Collection.Device) TextButton(onClick = import) { Text("Import files") }
+                    if (collection == Collection.Downloads) TextButton(onClick = settings) { Text("Download settings") }
                 }
             }
         }
@@ -344,15 +428,15 @@ internal fun LibraryScreen(
                 PlaylistRow(saved) { openPlaylist(saved.id) }
             }
         } else if (collection == Collection.Downloads && model.offline.isNotEmpty()) {
-            itemsIndexed(model.offline, key = { _, item -> item.track.id }) { _, item ->
-                val index = tracks.indexOfFirst { it.id == item.track.id }
-                val ready = index >= 0
-                TrackRow(
-                    item.track,
-                    onPlay = { if (ready) play(tracks, index) else actions(item.track) },
+            val ordered = model.offline.sortedBy { it.state == Download.STATE_COMPLETED }
+            items(ordered, key = { it.track.id }) { item ->
+                DownloadRow(
+                    item, model.wifiDownloads,
+                    onPlay = { play(tracks, tracks.indexOfFirst { it.id == item.track.id }) },
                     onActions = { actions(item.track) },
-                    detail = downloadLabel(item),
-                    isDownloaded = ready,
+                    pause = { model.setDownloadPaused(item.track, true) },
+                    resume = { model.setDownloadPaused(item.track, false) },
+                    retry = { save(listOf(item.track)) },
                 )
             }
         } else if (tracks.isNotEmpty()) {
@@ -368,7 +452,7 @@ internal fun LibraryScreen(
                     )
                     Collection.Downloads -> EmptyState(
                         Icons.Outlined.DownloadDone, "Listen offline",
-                        "Use Download in a song’s options to save it here.", "Find songs", search,
+                        "Save songs to Downloads/Rhythmos from their options.", "Find songs", search,
                     )
                     Collection.Device -> EmptyState(
                         Icons.Outlined.AudioFile, "Play your own music",
@@ -468,7 +552,7 @@ private fun MoodChip(label: String, selected: Boolean = false, onClick: () -> Un
 @Composable
 private fun PageTitle(title: String) {
     Spacer(Modifier.height(12.dp))
-    Text(title, style = MaterialTheme.typography.displaySmall)
+    Text(title, style = MaterialTheme.typography.displaySmall, modifier = Modifier.semantics { heading() })
     Spacer(Modifier.height(17.dp))
 }
 
@@ -497,13 +581,4 @@ private fun EmptyState(
             }
         }
     }
-}
-
-internal fun downloadLabel(item: OfflineTrack): String = when (item.state) {
-    Download.STATE_COMPLETED -> "Available offline"
-    Download.STATE_DOWNLOADING -> if (item.percent < 0) "Downloading" else "Downloading · ${item.percent}%"
-    Download.STATE_FAILED -> "Download failed"
-    Download.STATE_REMOVING -> "Removing"
-    Download.STATE_STOPPED -> "Paused"
-    else -> "Waiting for connection"
 }

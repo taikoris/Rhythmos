@@ -4,12 +4,15 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 
 ## Listen and save
 
-- Discover loads YouTube Music recommendations, playlists, and new music videos. Search by title or artist or paste a YouTube video link. Use the Songs, Videos, Albums, and Playlists filters to narrow the results.
-- Open a video from search or choose **Watch video** in Now Playing. Choose **Audio only** to switch back. The mini player opens the queue, seek controls, and repeat settings.
+- Discover loads current YouTube Music charts, playlists, and releases. **For you** mixes related songs based on recent plays and likes. Pull down on Discover to refresh and rotate the picks. Search by title or artist or paste a YouTube video link. Use the Songs, Videos, Albums, and Playlists filters to narrow the results.
+- Open a video from search or choose **Video** in Now Playing. The **Audio** and **Video** controls share a continuous audio session, and the video follows the current playback position. The mini player opens the queue, seek controls, and repeat settings.
+- Use **Playback settings → Data Saver** to request smaller video streams and lower-bitrate audio for the next songs. On a slow connection, video lowers its quality or waits for the audio buffer to recover.
 - Save songs to a playlist from their options menu. Open **Library → Playlists** to play, shuffle, rename, or delete a playlist.
 - Open **Play queue** from Now Playing to shuffle upcoming songs or remove an upcoming track.
 - Set a sleep timer from the clock icon in Now Playing. Choose 1 to 180 minutes to pause playback automatically.
-- Use **Download** in a song’s options. Find saved tracks under **Library → Downloads**. Rhythmos stores the audio in its own app storage.
+- Use **Download** in a song’s options or **Download playlist** on a saved playlist. **Library → Downloads** shows transfer speed, estimated time remaining, and pause or resume controls. For eligible large files on an unmetered connection, Rhythmos downloads two byte ranges in parallel.
+- Completed songs are saved as `.m4a` files in **Downloads/Rhythmos** and play offline in the app. Use **Save to Downloads** on an older cached song to move it to that folder. Enable **Wi-Fi-only downloads** in playback settings to wait for an unmetered connection.
+- Choose **Start song radio** from a streamed track’s options to queue related songs from YouTube Music.
 - Use **Library → On this device → Import files** to play your phone’s audio files. Liked tracks and listening history are stored on the device.
 - The Android media notification and lock screen control playback while you use another app or turn off the screen.
 

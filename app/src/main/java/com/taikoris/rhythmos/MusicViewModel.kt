@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -27,6 +28,8 @@ import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -41,11 +44,19 @@ internal data class Playback(
     val queue: List<Track> = emptyList(),
     val queueIndex: Int = 0,
     val repeat: Int = Player.REPEAT_MODE_OFF,
-    val watching: Boolean = false,
     val error: String? = null,
 )
 
-internal data class OfflineTrack(val track: Track, val state: Int, val percent: Int)
+internal data class OfflineTrack(
+    val track: Track,
+    val state: Int,
+    val percent: Int,
+    val bytes: Long,
+    val totalBytes: Long,
+    val bytesPerSecond: Long = 0,
+    val published: Boolean = false,
+    val waitingForNetwork: Boolean = false,
+)
 
 internal class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as RhythmosApp
@@ -56,7 +67,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     ).buildAsync()
     private var controller: MediaController? = null
     private var pendingPlayback: PendingPlayback? = null
-    private data class PendingPlayback(val tracks: List<Track>, val index: Int, val watch: Boolean)
+    private data class PendingPlayback(val tracks: List<Track>, val index: Int)
 
     var playback by mutableStateOf(Playback())
         private set
@@ -85,6 +96,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         private set
     var discoverError by mutableStateOf(false)
         private set
+    var recommendations by mutableStateOf<List<Track>>(emptyList())
+        private set
     var catalogGroup by mutableStateOf<CatalogGroup?>(null)
         private set
     var groupTracks by mutableStateOf<List<Track>>(emptyList())
@@ -95,7 +108,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         private set
     var groupNext by mutableStateOf<String?>(null)
         private set
-    val videoPlayer: Player? get() = controller
+    var watchingVideo by mutableStateOf(false)
+        private set
+    val audioPlayer: Player? get() = controller
+    val dataSaver get() = app.streamingSettings.dataSaver
+    val wifiDownloads get() = app.streamingSettings.wifiDownloads
     var offline by mutableStateOf<List<OfflineTrack>>(emptyList())
         private set
     var favorites by mutableStateOf(library.read("favorites"))
@@ -113,6 +130,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private var groupJob: Job? = null
     private var offlineJob: Job? = null
     private var refreshAgain = false
+    private var radioJob: Job? = null
+    private var recommendationsJob: Job? = null
+    private var recommendationInput = emptyList<String>()
+    private var recommendationRefreshes = 0
+    private var discoverLoadedAt = 0L
+    private data class TransferSample(val bytes: Long, val time: Long, val speed: Long, val lastBytesTime: Long)
+    private val transferSamples = mutableMapOf<String, TransferSample>()
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = showPlayer(player)
@@ -131,7 +155,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 controller = player
                 player.addListener(playerListener)
                 showPlayer(player)
-                pendingPlayback?.let { playQueue(it.tracks, it.index, it.watch) }
+                pendingPlayback?.let { playQueue(it.tracks, it.index) }
                 pendingPlayback = null
             }.onFailure {
                 pendingPlayback = null
@@ -206,19 +230,76 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun loadDiscover() {
+    fun loadDiscover(refresh: Boolean = false) {
         if (discoverBusy) return
+        if (!refresh && discoverShelves.isNotEmpty() && SystemClock.elapsedRealtime() - discoverLoadedAt < 600_000) return
         discoverBusy = true
         discoverError = false
         viewModelScope.launch {
             try {
                 discoverShelves = app.catalog.discover()
+                discoverLoadedAt = SystemClock.elapsedRealtime()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 discoverError = true
             }
             discoverBusy = false
+        }
+    }
+
+    fun refreshDiscover() {
+        loadDiscover(refresh = true)
+        updateRecommendations(refresh = true)
+    }
+
+    fun updateRecommendations(refresh: Boolean = false) {
+        val candidates = (recent.take(1) + favorites.take(1) + recent.drop(1) + favorites.drop(1))
+            .filter { it.localUri == null && VideoId.matches(it.id) }.distinctBy(Track::id).take(15)
+        val ids = candidates.map(Track::id)
+        if (!refresh && ids == recommendationInput) return
+        recommendationInput = ids
+        recommendationsJob?.cancel()
+        if (candidates.isEmpty()) {
+            recommendations = emptyList()
+            return
+        }
+        if (refresh) {
+            recommendationRefreshes++
+            val visible = recommendations
+            if (visible.size > 1) {
+                val step = minOf(3, visible.size - 1)
+                recommendations = visible.drop(step) + visible.take(step)
+            }
+        } else recommendationRefreshes = 0
+        val offset = recommendationRefreshes % candidates.size
+        val rotation = candidates.drop(offset) + candidates.take(offset)
+        val seeds = rotation.distinctBy { it.artist.lowercase() }.take(3)
+        val familiar = (recent + favorites).map(Track::id).toSet()
+        val refreshNumber = recommendationRefreshes
+        recommendationsJob = viewModelScope.launch {
+            // Allow quick skips and consecutive likes to settle before requesting new radio seeds.
+            if (!refresh) delay(1_400)
+            val results = seeds.map { seed ->
+                async(Dispatchers.IO) {
+                    try {
+                        app.catalog.radio(seed).filter { it.id !in familiar }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+            }.awaitAll()
+            val interleaved = buildList {
+                for (index in 0 until (results.maxOfOrNull { it.size } ?: 0)) {
+                    for (songs in results) songs.getOrNull(index)?.let(::add)
+                }
+            }.distinctBy(Track::id)
+            if (interleaved.isNotEmpty()) {
+                val skip = (refreshNumber * 3) % interleaved.size
+                recommendations = (interleaved.drop(skip) + interleaved.take(skip)).take(20)
+            }
         }
     }
 
@@ -256,38 +337,73 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun play(tracks: List<Track>, index: Int = 0) = playQueue(tracks, index, false)
-
-    fun watch(tracks: List<Track>, index: Int) {
-        playerOpen = true
-        playQueue(tracks, index, true)
+    fun play(tracks: List<Track>, index: Int = 0) {
+        if (index !in tracks.indices) return
+        watchingVideo = false
+        playQueue(tracks, index)
     }
 
-    private fun playQueue(tracks: List<Track>, index: Int, watch: Boolean) {
-        if (index !in tracks.indices) return
+    fun watch(tracks: List<Track>, index: Int) {
+        val track = tracks.getOrNull(index) ?: return
+        watchingVideo = track.localUri == null
+        playerOpen = true
+        if (playback.track?.id != track.id) playQueue(tracks, index)
+    }
+
+    private fun playQueue(tracks: List<Track>, index: Int) {
+        radioJob?.cancel()
         val player = controller ?: run {
-            pendingPlayback = PendingPlayback(tracks, index, watch)
+            pendingPlayback = PendingPlayback(tracks, index)
             return
         }
-        val items = tracks.mapIndexed { position, track ->
-            track.mediaItem(watch && (position == index || track.isVideo))
+        val lowBandwidth = app.streamingSettings.preferLowAudio()
+        val downloaded = offline.filter { it.state == Download.STATE_COMPLETED }.map { it.track.id }.toSet()
+        val items = tracks.map { track ->
+            track.mediaItem(lowBandwidth && track.id !in downloaded)
         }
         player.setMediaItems(items, index, C.TIME_UNSET)
         player.prepare()
         player.play()
     }
 
-    fun switchVideo() {
+    fun selectVideo(enabled: Boolean) {
+        watchingVideo = enabled
+    }
+
+    fun startRadio(track: Track) {
         val player = controller ?: return
-        val track = Track.fromItem(player.currentMediaItem)?.takeIf { it.localUri == null } ?: return
-        val index = player.currentMediaItemIndex
-        val position = player.currentPosition.coerceAtLeast(0)
-        val playing = player.playWhenReady || player.playerError != null
-        val watch = !Track.isWatching(player.currentMediaItem)
-        player.replaceMediaItem(index, track.mediaItem(watch))
-        player.seekTo(index, position)
-        player.prepare()
-        player.playWhenReady = playing
+        if (player.currentMediaItem?.mediaId != track.id) play(listOf(track))
+        radioJob?.cancel()
+        radioJob = viewModelScope.launch {
+            val songs = try {
+                withContext(Dispatchers.IO) { app.catalog.radio(track) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                emptyList()
+            }
+            if (songs.isEmpty()) {
+                message = "Song radio is unavailable for this track."
+                return@launch
+            }
+            if (player.currentMediaItem?.mediaId != track.id) return@launch
+            val lowBandwidth = app.streamingSettings.preferLowAudio()
+            val downloaded = offline.filter { it.state == Download.STATE_COMPLETED }.map { it.track.id }.toSet()
+            val next = player.currentMediaItemIndex + 1
+            player.replaceMediaItems(next, player.mediaItemCount, songs.map {
+                it.mediaItem(lowBandwidth && it.id !in downloaded)
+            })
+            player.play()
+            message = "Song radio added ${songs.size} tracks"
+        }
+    }
+
+    fun updateDataSaver(enabled: Boolean) = app.streamingSettings.updateDataSaver(enabled)
+
+    fun updateWifiDownloads(enabled: Boolean) {
+        app.streamingSettings.updateWifiDownloads(enabled)
+        downloads.requirements = app.downloadRequirements()
+        refreshProgress()
     }
 
     fun playNext(track: Track) {
@@ -296,7 +412,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             play(listOf(track))
             return
         }
-        player.addMediaItem(player.currentMediaItemIndex + 1, track.mediaItem())
+        val lowBandwidth = app.streamingSettings.preferLowAudio() &&
+            offline.none { it.track.id == track.id && it.state == Download.STATE_COMPLETED }
+        player.addMediaItem(player.currentMediaItemIndex + 1, track.mediaItem(lowBandwidth))
         message = "Added to play next"
     }
 
@@ -413,22 +531,55 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         playlists = updated
     }
 
-    fun addDownload(track: Track) {
-        if (track.localUri != null) return
-        val request = DownloadRequest.Builder(track.id, track.uri)
-            .setMimeType(MimeTypes.AUDIO_MP4)
-            .setData(track.toJson().toString().encodeToByteArray())
-            .build()
+    fun addDownloads(tracks: List<Track>) {
+        val existing = offline.associateBy { it.track.id }
+        val pending = tracks.distinctBy(Track::id).filter { track ->
+            val state = existing[track.id]?.state
+            track.localUri == null && (state == null || state == Download.STATE_FAILED)
+        }
+        if (pending.isEmpty()) {
+            message = "These songs are already saved or queued."
+            return
+        }
         try {
-            DownloadService.sendAddDownload(app, OfflineService::class.java, request, true)
-            message = "Saving for offline listening"
+            for (track in pending) {
+                val request = DownloadRequest.Builder(track.id, track.uri)
+                    .setMimeType(MimeTypes.AUDIO_MP4)
+                    .setData(track.toJson().toString().encodeToByteArray())
+                    .build()
+                DownloadService.sendAddDownload(app, OfflineService::class.java, request, true)
+            }
+            message = if (pending.size == 1) "Saving to Downloads/Rhythmos" else "Queued ${pending.size} songs"
         } catch (error: IllegalStateException) {
             message = "Open Rhythmos to start the download."
         }
     }
 
+    fun setDownloadPaused(track: Track, paused: Boolean) {
+        if (paused) downloads.setStopReason(track.id, PAUSED_BY_USER)
+        else DownloadService.sendSetStopReason(app, OfflineService::class.java, track.id, 0, true)
+    }
+
+    fun publishDownload(track: Track) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { app.publishDownload(track.id) }
+                readDownloads()
+                message = "Saved to Downloads/Rhythmos"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Could not save to Downloads. Check available storage and try again."
+            }
+        }
+    }
+
     fun removeDownload(track: Track) {
         DownloadService.sendRemoveDownload(app, OfflineService::class.java, track.id, false)
+    }
+
+    fun storagePermissionDenied() {
+        message = "Allow storage access to save songs in Downloads."
     }
 
     fun importFiles(uris: List<Uri>) {
@@ -452,16 +603,50 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     fun refreshProgress() {
         val inProgress = downloads.currentDownloads.associateBy { it.request.id }
+        val time = SystemClock.elapsedRealtime()
+        val waiting = downloads.notMetRequirements != 0
+        transferSamples.keys.retainAll(inProgress.keys)
         offline = offline.map { item ->
-            val download = inProgress[item.track.id]
-            if (download != null) item.copy(state = download.state, percent = download.percentDownloaded.toInt()) else item
+            val download = inProgress[item.track.id] ?: return@map item
+            val bytes = download.bytesDownloaded
+            item.copy(
+                state = download.state, percent = download.percentDownloaded.toInt(), bytes = bytes,
+                totalBytes = download.contentLength, waitingForNetwork = waiting,
+                bytesPerSecond = sampleDownload(download, bytes, time),
+            )
         }
+    }
+
+    fun refreshDownloads() = readDownloads()
+
+    private fun sampleDownload(download: Download, bytes: Long, time: Long): Long {
+        val id = download.request.id
+        if (download.state != Download.STATE_DOWNLOADING) {
+            transferSamples.remove(id)
+            return 0
+        }
+        val previous = transferSamples[id]
+        if (previous == null || bytes < previous.bytes) {
+            transferSamples[id] = TransferSample(bytes, time, 0, time)
+            return 0
+        }
+        val elapsed = time - previous.time
+        if (elapsed < 350) return previous.speed
+        val delta = bytes - previous.bytes
+        val lastBytesTime = if (delta > 0) time else previous.lastBytesTime
+        val instantaneous = delta * 1000 / elapsed
+        val rate = when {
+            time - lastBytesTime > 2_000 -> 0L
+            previous.speed == 0L -> instantaneous
+            else -> (previous.speed * 0.65 + instantaneous * 0.35).toLong()
+        }
+        transferSamples[id] = TransferSample(bytes, time, rate, lastBytesTime)
+        return rate
     }
 
     private fun showPlayer(player: Player) {
         val track = Track.fromItem(player.currentMediaItem)
         val error = player.playerError
-        val watching = Track.isWatching(player.currentMediaItem)
         playback = Playback(
             track = track,
             playing = player.playWhenReady && player.playbackState in Player.STATE_BUFFERING..Player.STATE_READY,
@@ -471,12 +656,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             queue = List(player.mediaItemCount) { Track.fromItem(player.getMediaItemAt(it)) }.filterNotNull(),
             queueIndex = player.currentMediaItemIndex,
             repeat = player.repeatMode,
-            watching = watching,
-            error = when {
-                error == null -> null
-                watching -> "Video couldn’t play. Switch to audio or try again."
-                else -> playbackError(error)
-            },
+            error = error?.let(::playbackError),
         )
         if (player.isPlaying && track != null && recent.firstOrNull()?.id != track.id) {
             recent = (listOf(track) + recent.filterNot { it.id == track.id }).take(30)
@@ -508,7 +688,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                             val track = runCatching {
                                 Track.fromJson(JSONObject(download.request.data.decodeToString()))
                             }.getOrNull() ?: continue
-                            saved += OfflineTrack(track, download.state, download.percentDownloaded.toInt())
+                            val published = download.state == Download.STATE_COMPLETED && app.savedAudio.find(track.id) != null
+                            val state = if (download.state == Download.STATE_COMPLETED && !published &&
+                                !app.hasCachedDownload(download)
+                            ) Download.STATE_FAILED else download.state
+                            saved += OfflineTrack(track, state, download.percentDownloaded.toInt(),
+                                download.bytesDownloaded, download.contentLength, published = published)
                         }
                     }
                     saved.asReversed()
@@ -523,5 +708,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         controller?.removeListener(playerListener)
         MediaController.releaseFuture(controllerFuture)
         super.onCleared()
+    }
+
+    private companion object {
+        const val PAUSED_BY_USER = 1
     }
 }
