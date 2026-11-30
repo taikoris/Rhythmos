@@ -23,10 +23,11 @@ internal data class Track(
 
     fun videoUri(height: Int) = Uri.parse("https://$STREAM_HOST/$id.$height.mp4")
 
+    fun audioUri(lowBandwidth: Boolean) = if (lowBandwidth && localUri == null) {
+        Uri.parse("https://$STREAM_HOST/$id.low.m4a")
+    } else uri
+
     fun mediaItem(lowBandwidth: Boolean = false): MediaItem {
-        val playbackUri = if (lowBandwidth && localUri == null) {
-            Uri.parse("https://$STREAM_HOST/$id.low.m4a")
-        } else uri
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
@@ -36,8 +37,8 @@ internal data class Track(
             .build()
         return MediaItem.Builder()
             .setMediaId(id)
-            .setUri(playbackUri)
-            .setMimeType(if (localUri == null) MimeTypes.AUDIO_MP4 else null)
+            .setUri(audioUri(lowBandwidth))
+            .setMimeType(if (localUri == null && !lowBandwidth) MimeTypes.AUDIO_MP4 else null)
             .setMediaMetadata(metadata)
             .build()
     }

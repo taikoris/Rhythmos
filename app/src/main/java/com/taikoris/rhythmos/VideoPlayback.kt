@@ -18,7 +18,7 @@ import kotlin.math.abs
 internal enum class VideoStatus { AudioPriority, Loading, Visible, Unavailable }
 
 /** A muted foreground player that follows the persistent audio session's position. */
-internal class VideoPlayback(app: RhythmosApp, private val audio: Player, private val track: Track) {
+internal class VideoPlayback(private val app: RhythmosApp, private val audio: Player, private val track: Track) {
     val player: ExoPlayer = ExoPlayer.Builder(app, DefaultRenderersFactory(app).setEnableDecoderFallback(true))
         .setMediaSourceFactory(app.videoSourceFactory())
         .setBandwidthMeter(app.streamingSettings.bandwidthMeter)
@@ -36,6 +36,8 @@ internal class VideoPlayback(app: RhythmosApp, private val audio: Player, privat
     var status by mutableStateOf(VideoStatus.AudioPriority)
         private set
     private var height = app.streamingSettings.videoHeight()
+    private var heightLimit = 720
+    private var startAfter = 0L
     private var loaded = false
     private var hasFrame = false
     private var loadingSince = 0L
@@ -77,18 +79,21 @@ internal class VideoPlayback(app: RhythmosApp, private val audio: Player, privat
         val fullyBuffered = audio.duration > 0 && buffered >= audio.duration - 250
         val needsAudioBuffer = audio.playWhenReady &&
             (audio.playbackState == Player.STATE_BUFFERING ||
-                (!fullyBuffered && remainingBuffer < if (loaded) 3_000 else 8_000))
+                (!fullyBuffered && remainingBuffer < if (loaded) 5_000 else 12_000))
+        val now = SystemClock.elapsedRealtime()
         if (needsAudioBuffer || audio.playbackState == Player.STATE_IDLE) {
             if (loaded) {
-                height = lowerHeight(height)
+                heightLimit = lowerHeight(height)
+                startAfter = now + 4_000L
                 stopVideo()
             }
             status = VideoStatus.AudioPriority
             return
         }
 
-        val now = SystemClock.elapsedRealtime()
         if (!loaded) {
+            if (now < startAfter) return
+            height = minOf(heightLimit, app.streamingSettings.videoHeight())
             prepareVideo(targetPosition(position), now)
             return
         }
@@ -148,6 +153,7 @@ internal class VideoPlayback(app: RhythmosApp, private val audio: Player, privat
     }
 
     fun retry() {
+        startAfter = 0L
         status = VideoStatus.AudioPriority
         update()
     }
@@ -188,6 +194,7 @@ internal class VideoPlayback(app: RhythmosApp, private val audio: Player, privat
 
     private fun lowerQuality(position: Long, now: Long) {
         height = lowerHeight(height)
+        heightLimit = height
         catchUpAttempts = 0
         prepareVideo(targetPosition(position), now)
     }

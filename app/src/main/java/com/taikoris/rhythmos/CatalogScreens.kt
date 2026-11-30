@@ -43,7 +43,6 @@ import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -96,7 +95,6 @@ internal fun DiscoverScreen(
     actions: (Track) -> Unit,
     browse: (String) -> Unit,
     search: () -> Unit,
-    settings: () -> Unit,
     modifier: Modifier,
 ) {
     val recent = model.recent
@@ -111,7 +109,7 @@ internal fun DiscoverScreen(
         onRefresh = model::refreshDiscover,
         modifier = modifier,
     ) {
-        DiscoverFeed(model, actions, browse, search, settings, feature)
+        DiscoverFeed(model, actions, browse, search, feature)
     }
 }
 
@@ -121,7 +119,6 @@ private fun DiscoverFeed(
     actions: (Track) -> Unit,
     browse: (String) -> Unit,
     search: () -> Unit,
-    settings: () -> Unit,
     feature: CatalogGroup?,
 ) {
     val recent = model.recent
@@ -145,7 +142,6 @@ private fun DiscoverFeed(
                 Row {
                     IconButton(onClick = search) { Icon(Icons.Outlined.Search, "Search music") }
                     IconButton(onClick = model::refreshDiscover) { Icon(Icons.Outlined.Refresh, "Refresh Discover") }
-                    IconButton(onClick = settings) { Icon(Icons.Outlined.Tune, "Playback settings") }
                 }
             }
             Spacer(Modifier.height(14.dp))

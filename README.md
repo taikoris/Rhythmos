@@ -6,7 +6,7 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 
 - Discover loads current YouTube Music charts, playlists, and releases. **For you** mixes related songs based on recent plays and likes. Pull down on Discover to refresh and rotate the picks. Search by title or artist or paste a YouTube video link. Use the Songs, Videos, Albums, and Playlists filters to narrow the results.
 - Open a video from search or choose **Video** in Now Playing. The **Audio** and **Video** controls share a continuous audio session, and the video follows the current playback position. The mini player opens the queue, seek controls, and repeat settings.
-- Use **Playback settings → Data Saver** to request smaller video streams and lower-bitrate audio for the next songs. On a slow connection, video lowers its quality or waits for the audio buffer to recover.
+- Streaming quality follows the connection. When standard audio stalls, Rhythmos can resume at the same position with a lighter stream. Video waits for audio to buffer. Use **Settings → Data Saver** to favor smaller streams.
 - Save songs to a playlist from their options menu. Open **Library → Playlists** to play, shuffle, rename, or delete a playlist.
 - Open **Play queue** from Now Playing to shuffle upcoming songs or remove an upcoming track.
 - Rhythmos restores the last song, playback position, repeat setting, and queue when you reopen the app. Tap Play to continue.
@@ -17,7 +17,7 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 - Choose **Start song radio** from a streamed track’s options to queue related songs from YouTube Music.
 - Use **Library → On this device → Import files** to play your phone’s audio files. Liked tracks and listening history are stored on the device.
 - The Android media notification and lock screen control playback while you use another app or turn off the screen.
-- Open **Playback settings → App updates** to check GitHub Releases for updates. Enable auto-download to save updates on unmetered connections. Rhythmos verifies the APK before opening Android's installer.
+- Open **Settings → App updates** to check GitHub Releases. Enable auto-download to save updates on unmetered connections. Interrupted APK downloads can resume, and Rhythmos verifies the APK before opening Android's installer. **Settings → About** shows the installed version and project links.
 
 ## Build
 

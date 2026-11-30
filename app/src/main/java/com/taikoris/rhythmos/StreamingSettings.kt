@@ -4,6 +4,8 @@ package com.taikoris.rhythmos
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,6 +15,8 @@ internal class StreamingSettings(context: Context) {
     private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     val bandwidthMeter = DefaultBandwidthMeter.getSingletonInstance(context)
+    private var slowNetwork: Network? = null
+    private var preferLowUntil = 0L
 
     var dataSaver by mutableStateOf(preferences.getBoolean("data_saver", false))
         private set
@@ -30,16 +34,22 @@ internal class StreamingSettings(context: Context) {
     }
 
     fun preferLowAudio(): Boolean {
-        val connection = connectivity ?: return false
-        return connection.activeNetwork != null &&
-            (dataSaver || connection.isActiveNetworkMetered || estimatedBitsPerSecond() < 450_000)
+        if (dataSaver) return true
+        val active = connectivity?.activeNetwork ?: return false
+        return estimatedBitsPerSecond() < 360_000 ||
+            (active == slowNetwork && SystemClock.elapsedRealtime() < preferLowUntil)
+    }
+
+    fun rememberSlowAudio() {
+        slowNetwork = connectivity?.activeNetwork
+        preferLowUntil = SystemClock.elapsedRealtime() + 60_000L
     }
 
     fun videoHeight(): Int {
         val bandwidth = estimatedBitsPerSecond()
         return when {
             bandwidth < 250_000 -> 144
-            dataSaver || bandwidth < 650_000 -> 240
+            preferLowAudio() || bandwidth < 650_000 -> 240
             bandwidth < 1_500_000 -> 360
             bandwidth < 3_500_000 -> 480
             else -> 720

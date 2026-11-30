@@ -107,9 +107,11 @@ internal class MusicCatalog {
     @Throws(IOException::class)
     fun streamUri(id: String, lowBandwidth: Boolean = false): Uri {
         val result = resolve(id)
-        return (if (lowBandwidth) result.lowAudio ?: result.audio else result.audio ?: result.lowAudio)
+        return (if (lowBandwidth) result.lowAudio ?: result.audio else result.audio)
             ?: throw IOException("YouTube did not offer an audio stream.")
     }
+
+    fun hasLowerAudio(id: String): Boolean = streams[id]?.lowAudio != null
 
     fun videoUri(id: String, maxHeight: Int): Uri {
         val variants = resolve(id).videos
@@ -169,8 +171,8 @@ internal class MusicCatalog {
             formats.filter { it.optInt("itag") == itag }.mapNotNull { format ->
                 format.mediaUri()?.let { it to (format.path("audioTrack")?.optBoolean("audioIsDefault") == true) }
             }.maxByOrNull { if (it.second) 1 else 0 }?.first
-        val audio = audio(140)
-        val lowAudio = audio(139)
+        val audio = audio(140) ?: audio(139)
+        val lowAudio = (audio(139) ?: audio(249) ?: audio(250))?.takeIf { it != audio }
         val videos = formats.asSequence().filter {
             val mime = it.optString("mimeType")
             mime.startsWith("video/mp4") && mime.contains("avc1") && it.optInt("height") in 1..720
@@ -184,10 +186,8 @@ internal class MusicCatalog {
             details?.optJSONObject("thumbnail").cover(), isVideo = true,
         )
         val captions = captionTracks(response, id)
-        val expiry = ((listOfNotNull(audio, lowAudio) + videos.map(VideoStream::uri)).map {
-            it.getQueryParameter("expire")
-        } + captions.map { it.url.queryParameter("expire") }).mapNotNull {
-            it?.toLongOrNull()?.times(1_000)
+        val expiry = (listOfNotNull(audio, lowAudio) + videos.map(VideoStream::uri)).mapNotNull {
+            it.getQueryParameter("expire")?.toLongOrNull()?.times(1_000)
         }.minOrNull()
         return Streams(track, audio, lowAudio, videos, captions,
             minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))

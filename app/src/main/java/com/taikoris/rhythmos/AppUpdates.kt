@@ -20,12 +20,14 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -41,7 +43,7 @@ import org.json.JSONObject
 internal data class AppUpdateState(
     val autoDownload: Boolean,
     val release: AppRelease?,
-    val checked: Boolean,
+    val checkedAt: Long,
     val ready: Boolean,
     val checking: Boolean = false,
     val downloading: Boolean = false,
@@ -66,22 +68,34 @@ internal class AppUpdates(
     private val mutableState = MutableStateFlow(AppUpdateState(
         autoDownload = preferences.getBoolean("auto_download", false),
         release = initialRelease,
-        checked = preferences.getString("checked_version", null) == installedVersion,
+        checkedAt = lastCheckedAt(),
         ready = initialRelease?.let(::hasApk) == true,
     ))
     val state = mutableState.asStateFlow()
+    private var periodicScheduled = false
 
     fun start() {
         val work = WorkManager.getInstance(context)
-        work.enqueueUniquePeriodicWork(CHECK_PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-            PeriodicWorkRequestBuilder<AppUpdateCheckWorker>(12, TimeUnit.HOURS)
-                .setConstraints(network(NetworkType.CONNECTED)).build())
+        if (!periodicScheduled) {
+            periodicScheduled = true
+            work.enqueueUniquePeriodicWork(CHECK_PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<AppUpdateCheckWorker>(12, TimeUnit.HOURS)
+                    .setConstraints(network(NetworkType.CONNECTED)).build())
+        }
         if (!recentlyChecked()) {
             work.enqueueUniqueWork(CHECK_STARTUP, ExistingWorkPolicy.KEEP,
                 OneTimeWorkRequestBuilder<AppUpdateCheckWorker>()
                     .setConstraints(network(NetworkType.CONNECTED)).build())
         }
-        if (state.value.release == null) notifications.cancel(NOTIFICATION_ID)
+        val release = state.value.release
+        if (release == null) {
+            notifications.cancel(NOTIFICATION_ID)
+        } else {
+            val ready = hasApk(release)
+            mutableState.update { if (it.release?.sha256 == release.sha256) it.copy(ready = ready) else it }
+            notify(release, ready)
+            scheduleAutomaticDownload()
+        }
     }
 
     suspend fun check(force: Boolean = false): Boolean = checkLock.withLock {
@@ -92,10 +106,11 @@ internal class AppUpdates(
         mutableState.update { it.copy(checking = true, problem = null) }
         try {
             val release = withContext(Dispatchers.IO) { feed.latest(installedVersion) }
+            val checkedAt = System.currentTimeMillis()
             preferences.edit().putString("release", release?.toJson()?.toString())
-                .putLong("last_check", System.currentTimeMillis()).putString("checked_version", installedVersion).apply()
+                .putLong("last_check", checkedAt).putString("checked_version", installedVersion).apply()
             val ready = release?.let(::hasApk) == true
-            mutableState.update { it.copy(release = release, checked = true, ready = ready) }
+            mutableState.update { it.copy(release = release, checkedAt = checkedAt, ready = ready) }
             if (release != null) notify(release, ready) else notifications.cancel(NOTIFICATION_ID)
             scheduleAutomaticDownload()
             true
@@ -155,18 +170,7 @@ internal class AppUpdates(
         val file = apk(release)
         try {
             withContext(Dispatchers.IO) {
-                if (!hasApk(release) || file.inputStream().buffered().use { input ->
-                    val digest = MessageDigest.getInstance("SHA-256")
-                    val buffer = ByteArray(64 * 1024)
-                    while (true) {
-                        ensureActive()
-                        val count = input.read(buffer)
-                        if (count < 0) break
-                        digest.update(buffer, 0, count)
-                    }
-                    digest.digest().hex()
-                } != release.sha256) throw InvalidAppUpdate("The saved update is incomplete or changed. Download it again.")
-                verifier.verifyPackage(file, release)
+                verifyApk(file, release)
                 file
             }
         } catch (error: IOException) {
@@ -177,44 +181,79 @@ internal class AppUpdates(
     }
 
     private suspend fun downloadAndVerify(release: AppRelease) = withContext(Dispatchers.IO) {
-        if (!directory.isDirectory && !directory.mkdirs()) throw IOException("Couldn't create the update cache.")
-        directory.listFiles()?.filter { it.name.startsWith("pending-") }?.forEach { it.delete() }
-        val staging = File.createTempFile("pending-", ".apk", directory)
+        if (!directory.mkdirs() && !directory.isDirectory) throw IOException("Couldn't create the update cache.")
+        val staging = File(directory, "pending-${release.sha256}.apk")
+        directory.listFiles()?.filter { it.name.startsWith("pending-") && it != staging }?.forEach { it.delete() }
+        if (staging.length() > release.size) staging.delete()
         try {
-            http.newCall(Request.Builder().url(release.downloadUrl).build()).execute().use { response ->
-                if (!response.isSuccessful) throw IOException("The APK download returned HTTP ${response.code}.")
-                val body = response.body ?: throw IOException("The APK download is empty.")
-                val digest = MessageDigest.getInstance("SHA-256")
-                var received = 0L
-                var displayedPercent = -1
-                body.byteStream().use { input ->
-                    staging.outputStream().buffered().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        while (true) {
-                            ensureActive()
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            received += count
-                            if (received > release.size) throw InvalidAppUpdate("The downloaded APK is larger than expected.")
-                            digest.update(buffer, 0, count)
-                            output.write(buffer, 0, count)
-                            val percent = (100.0 * received / release.size).toInt()
-                            if (percent != displayedPercent) {
-                                displayedPercent = percent
-                                mutableState.update { it.copy(progress = percent / 100f) }
-                            }
+            if (staging.length() < release.size) receiveApk(release, staging)
+            verifyApk(staging, release)
+            ensureActive()
+            Files.move(staging.toPath(), apk(release).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } catch (error: InvalidAppUpdate) {
+            staging.delete()
+            throw error
+        }
+    }
+
+    private suspend fun receiveApk(release: AppRelease, staging: File) {
+        val offset = staging.length()
+        val request = Request.Builder().url(release.downloadUrl)
+            .header("Accept-Encoding", "identity").apply {
+                if (offset > 0L) header("Range", "bytes=$offset-")
+            }.build()
+        val coroutine = currentCoroutineContext()
+        http.newCall(request).execute().use { response ->
+            val append = response.code == 206
+            if (response.code == 416 || append &&
+                response.header("Content-Range") != "bytes $offset-${release.size - 1}/${release.size}"
+            ) {
+                staging.delete()
+                throw IOException("The update server could not resume this download.")
+            }
+            if (response.code != 200 && !append) throw IOException("The APK download returned HTTP ${response.code}.")
+            val body = response.body ?: throw IOException("The APK download is empty.")
+            var received = if (append) offset else 0L
+            var displayedPercent = -1
+            body.byteStream().use { input ->
+                FileOutputStream(staging, append).buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        coroutine.ensureActive()
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        received += count
+                        if (received > release.size) throw InvalidAppUpdate("The downloaded APK is larger than expected.")
+                        output.write(buffer, 0, count)
+                        val percent = (100.0 * received / release.size).toInt()
+                        if (percent != displayedPercent) {
+                            displayedPercent = percent
+                            mutableState.update { it.copy(progress = percent / 100f) }
                         }
                     }
                 }
-                if (received != release.size) throw IOException("The APK download ended early.")
-                if (digest.digest().hex() != release.sha256) throw InvalidAppUpdate("The APK checksum does not match GitHub.")
-                verifier.verifyPackage(staging, release)
             }
-            ensureActive()
-            Files.move(staging.toPath(), apk(release).toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            staging.delete()
+            if (received != release.size) throw IOException("The APK download ended early.")
         }
+    }
+
+    private suspend fun verifyApk(file: File, release: AppRelease) {
+        if (!file.isFile || file.length() != release.size) {
+            throw InvalidAppUpdate("The saved update is incomplete. Download it again.")
+        }
+        val coroutine = currentCoroutineContext()
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().buffered().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                coroutine.ensureActive()
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        if (digest.digest().hex() != release.sha256) throw InvalidAppUpdate("The APK checksum does not match GitHub.")
+        verifier.verifyPackage(file, release)
     }
 
     private fun scheduleAutomaticDownload() {
@@ -263,8 +302,11 @@ internal class AppUpdates(
         preferences.getString("release", null)?.let { AppRelease.fromCache(JSONObject(it), installedVersion) }
     }.getOrNull()
 
-    private fun recentlyChecked(): Boolean = preferences.getString("checked_version", null) == installedVersion &&
-        System.currentTimeMillis() - preferences.getLong("last_check", 0) in 0 until CHECK_AGE_MS
+    private fun lastCheckedAt(): Long = if (preferences.getString("checked_version", null) == installedVersion) {
+        preferences.getLong("last_check", 0)
+    } else 0L
+
+    private fun recentlyChecked(): Boolean = System.currentTimeMillis() - lastCheckedAt() in 0 until CHECK_AGE_MS
 
     private fun apk(release: AppRelease) = File(directory, "Rhythmos-${release.sha256}.apk")
     private fun hasApk(release: AppRelease) = apk(release).let { it.isFile && it.length() == release.size }
@@ -274,7 +316,7 @@ internal class AppUpdates(
         const val OPEN_UPDATES = "open_app_updates"
         private const val CHECK_PERIODIC = "app-updates-periodic"
         private const val CHECK_STARTUP = "app-updates-startup"
-        private const val CHECK_AGE_MS = 6 * 60 * 60 * 1_000L
+        private const val CHECK_AGE_MS = 30 * 60 * 1_000L
         private const val AUTOMATIC_TAG = "app-update-automatic"
         private const val CHANNEL = "app_updates"
         private const val NOTIFICATION_ID = 20

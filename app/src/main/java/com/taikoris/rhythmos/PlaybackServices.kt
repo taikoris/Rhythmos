@@ -18,6 +18,8 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadata
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.NoOpCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -52,11 +54,20 @@ class RhythmosApp : Application() {
     private val offlineCache by lazy {
         SimpleCache(File(filesDir, "music"), NoOpCacheEvictor(), database)
     }
+    private val playbackCache by lazy {
+        SimpleCache(File(cacheDir, "streamed-audio"), LeastRecentlyUsedCacheEvictor(64L * 1024 * 1024), database)
+    }
     private val http by lazy {
         DefaultHttpDataSource.Factory()
             .setUserAgent(MusicCatalog.AUDIO_UA)
             .setConnectTimeoutMs(12_000)
             .setReadTimeoutMs(15_000)
+    }
+    private val audioHttp by lazy {
+        DefaultHttpDataSource.Factory()
+            .setUserAgent(MusicCatalog.AUDIO_UA)
+            .setConnectTimeoutMs(5_000)
+            .setReadTimeoutMs(6_000)
     }
     private fun resolveStream(uri: Uri): Uri {
         if (uri.host != Track.STREAM_HOST) return uri
@@ -68,36 +79,37 @@ class RhythmosApp : Application() {
         }
         return catalog.streamUri(id, lowBandwidth = file.endsWith(".low.m4a"))
     }
-    private fun upstream(readSavedAudio: Boolean, network: HttpDataSource.Factory = http) = ResolvingDataSource.Factory(
+    private fun upstream(network: HttpDataSource.Factory = http) = ResolvingDataSource.Factory(
         DefaultDataSource.Factory(this, network),
-    ) { spec ->
-        val uri = spec.uri
-        val file = uri.lastPathSegment.orEmpty()
-        val saved = if (readSavedAudio && uri.host == Track.STREAM_HOST && file.endsWith(".m4a")) {
-            savedAudio.find(file.substringBefore('.'))
-        } else null
-        spec.withUri(saved ?: resolveStream(uri))
-    }
-    private val streamingUpstream by lazy { upstream(readSavedAudio = true) }
-    internal val downloads by lazy {
+    ) { spec -> spec.withUri(resolveStream(spec.uri)) }
+    private val videoUpstream by lazy { upstream() }
+    @Volatile private var audioPriority = false
+    private val downloadManager = lazy {
         val client = OkHttpClient.Builder().connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(15, TimeUnit.SECONDS).build()
         val downloadHttp = OkHttpDataSource.Factory(client).setUserAgent(MusicCatalog.AUDIO_UA)
         val source = CacheDataSource.Factory().setCache(offlineCache)
-            .setUpstreamDataSourceFactory(upstream(readSavedAudio = false, network = downloadHttp))
+            .setUpstreamDataSourceFactory(upstream(downloadHttp))
         val workers = Executors.newFixedThreadPool(3)
         val probe = client.newBuilder().callTimeout(5, TimeUnit.SECONDS).build()
         val connectivity = getSystemService(ConnectivityManager::class.java)
         DownloadManager(this, DefaultDownloadIndex(database)) { request ->
             AudioDownloader(request, offlineCache, source, downloadHttp, probe, workers,
-                { connectivity?.activeNetwork != null && !connectivity.isActiveNetworkMetered },
+                { !audioPriority && connectivity?.activeNetwork != null && !connectivity.isActiveNetworkMetered },
                 ::resolveStream, catalog::forgetStream, savedAudio,
             )
         }.apply {
-            maxParallelDownloads = 3
+            maxParallelDownloads = if (audioPriority) 1 else 3
             requirements = downloadRequirements()
             resumeDownloads()
         }
+    }
+    internal val downloads by downloadManager
+
+    internal fun setAudioPriority(enabled: Boolean) {
+        if (audioPriority == enabled) return
+        audioPriority = enabled
+        if (downloadManager.isInitialized()) downloads.maxParallelDownloads = if (enabled) 1 else 3
     }
 
     internal fun downloadRequirements() = Requirements(
@@ -112,21 +124,47 @@ class RhythmosApp : Application() {
         savedAudio.publishCached(download.request, offlineCache)
     }
 
-    internal fun audioSourceFactory() = DefaultMediaSourceFactory(
-        CacheDataSource.Factory()
+    internal fun audioSourceFactory(): DefaultMediaSourceFactory {
+        val recentAudio = CacheDataSource.Factory()
+            .setCache(playbackCache)
+            .setUpstreamDataSourceFactory(DefaultDataSource.Factory(this, audioHttp))
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        val resolvedAudio = ResolvingDataSource.Factory(recentAudio) { spec ->
+            val uri = resolveStream(spec.uri)
+            val format = uri.getQueryParameter("itag")
+            // Byte ranges belong to one encoding, including when the requested quality falls back to another format.
+            val key = format?.let { "${spec.uri}#$it" } ?: uri.toString()
+            spec.buildUpon().setUri(uri).setKey(key).build()
+        }
+        val remoteAudio = CacheDataSource.Factory()
             .setCache(offlineCache)
             .setCacheWriteDataSinkFactory(null)
-            .setUpstreamDataSourceFactory(streamingUpstream)
+            .setUpstreamDataSourceFactory(resolvedAudio)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-    ).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
+        val sources = ResolvingDataSource.Factory(DefaultDataSource.Factory(this, remoteAudio)) { spec ->
+            val uri = spec.uri
+            if (uri.host != Track.STREAM_HOST) return@Factory spec
+            val file = uri.lastPathSegment.orEmpty()
+            val id = file.substringBefore('.')
+            savedAudio.find(id)?.let { return@Factory spec.withUri(it) }
+            if (file.endsWith(".low.m4a")) {
+                val standard = uri.toString().removeSuffix(".low.m4a") + ".m4a"
+                val bytes = ContentMetadata.getContentLength(offlineCache.getContentMetadata(standard))
+                if (bytes > 0 && offlineCache.isCached(standard, 0, bytes)) return@Factory spec.withUri(Uri.parse(standard))
+            }
+            spec
+        }
+        return DefaultMediaSourceFactory(sources).setLoadErrorHandlingPolicy(AudioLoadErrorPolicy(catalog))
+    }
 
-    internal fun videoSourceFactory() = DefaultMediaSourceFactory(streamingUpstream)
+    internal fun videoSourceFactory() = DefaultMediaSourceFactory(videoUpstream)
         .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(2))
 }
 
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var resume: PlaybackResume? = null
+    private var continuity: AudioContinuity? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -136,7 +174,7 @@ class PlaybackService : MediaSessionService() {
             .setBandwidthMeter(app.streamingSettings.bandwidthMeter)
             .setLoadControl(
                 DefaultLoadControl.Builder()
-                    .setBufferDurationsMsForStreaming(30_000, 90_000, 1_500, 5_000)
+                    .setBufferDurationsMsForStreaming(35_000, 120_000, 1_200, 3_500)
                     .setPrioritizeTimeOverSizeThresholdsForStreaming(true)
                     .build(),
             )
@@ -149,6 +187,7 @@ class PlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
         resume = PlaybackResume(this, player)
+        continuity = AudioContinuity(app, player)
         app.sleepTimer.attach(player)
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).putExtra(OPEN_PLAYER, true),
@@ -175,6 +214,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         (application as RhythmosApp).sleepTimer.detach()
+        continuity?.close()
+        continuity = null
         resume?.close()
         resume = null
         session?.let {

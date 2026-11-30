@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Icon
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -72,8 +73,12 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
         )
         if (savedInstanceState == null) library.handleIntent(intent)
-        library.appUpdates.start()
         setContent { RhythmosTheme { MusicApp(library) } }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        library.appUpdates.start()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -134,6 +139,7 @@ private enum class Page(val label: String, val icon: ImageVector) {
     Discover("Discover", Icons.Outlined.Explore),
     Search("Search", Icons.Outlined.Search),
     Library("Library", Icons.Outlined.LibraryMusic),
+    Settings("Settings", Icons.Outlined.Settings),
 }
 
 internal enum class Collection(val label: String) {
@@ -150,8 +156,9 @@ private fun MusicApp(model: MusicViewModel) {
     var queueOpen by rememberSaveable { mutableStateOf(false) }
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
-    var settingsOpen by rememberSaveable { mutableStateOf(false) }
-    var updatesOpen by rememberSaveable { mutableStateOf(false) }
+    var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.Main) }
+    var settingsOrigin by rememberSaveable { mutableStateOf(Page.Discover) }
+    var returnToPlayer by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
     val activity = androidx.compose.ui.platform.LocalContext.current
     val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -189,6 +196,17 @@ private fun MusicApp(model: MusicViewModel) {
         requestNotifications()
     }
 
+    fun openSettings(target: SettingsPage = SettingsPage.Main) {
+        if (page != Page.Settings) {
+            settingsOrigin = page
+            returnToPlayer = model.playerOpen
+        }
+        model.playerOpen = false
+        model.closeGroup()
+        page = Page.Settings
+        settingsPage = target
+    }
+
     val message = model.message
     LaunchedEffect(message) {
         if (message != null) {
@@ -210,8 +228,7 @@ private fun MusicApp(model: MusicViewModel) {
     val updatesRequest = model.appUpdatesRequested
     LaunchedEffect(updatesRequest) {
         if (updatesRequest) {
-            settingsOpen = false
-            updatesOpen = true
+            openSettings(SettingsPage.Updates)
             model.handledAppUpdatesRequest()
         }
     }
@@ -230,6 +247,12 @@ private fun MusicApp(model: MusicViewModel) {
     BackHandler(fullscreen || catalogGroup != null || page != Page.Discover) {
         when {
             fullscreen -> model.playerOpen = false
+            page == Page.Settings && settingsPage != SettingsPage.Main -> settingsPage = SettingsPage.Main
+            page == Page.Settings -> {
+                page = settingsOrigin
+                model.playerOpen = returnToPlayer
+                returnToPlayer = false
+            }
             catalogGroup != null -> model.closeGroup()
             viewingPlaylist -> playlistId = null
             else -> page = Page.Discover
@@ -249,11 +272,16 @@ private fun MusicApp(model: MusicViewModel) {
                         )
                     }
                     HorizontalDivider(color = Outline.copy(alpha = .22f))
-                    NavigationBar(containerColor = Background, tonalElevation = 0.dp) {
+                    NavigationBar(containerColor = Surface, tonalElevation = 0.dp) {
                         for (destination in Page.entries) {
                             NavigationBarItem(
                                 selected = page == destination,
-                                onClick = { model.closeGroup(); page = destination },
+                                onClick = {
+                                    if (destination == Page.Settings) openSettings() else {
+                                        model.closeGroup()
+                                        page = destination
+                                    }
+                                },
                                 icon = { Icon(destination.icon, contentDescription = null) },
                                 label = { Text(destination.label) },
                                 colors = NavigationBarItemDefaults.colors(
@@ -284,7 +312,7 @@ private fun MusicApp(model: MusicViewModel) {
                         model.search(query, immediate = true, filter = SearchFilter.Songs)
                         page = Page.Search
                     },
-                    { page = Page.Search }, { settingsOpen = true }, content,
+                    { page = Page.Search }, content,
                 )
                 Page.Search -> SearchScreen(model, { actions = it }, content)
                 Page.Library -> LibraryScreen(
@@ -292,9 +320,18 @@ private fun MusicApp(model: MusicViewModel) {
                     playlistId, { playlistId = it }, model::play, { actions = it },
                     { importFiles.launch(arrayOf("audio/*")) },
                     { page = Page.Search },
-                    ::save, { settingsOpen = true },
+                    ::save, { openSettings() },
                     content,
                 )
+                Page.Settings -> when (settingsPage) {
+                    SettingsPage.Main -> SettingsScreen(model, { settingsPage = it }, content)
+                    SettingsPage.Updates -> AppUpdatesScreen(
+                        model.appUpdates, ::requestNotifications, { settingsPage = SettingsPage.Main }, content,
+                    )
+                    SettingsPage.About -> AboutScreen(
+                        model.appUpdates.installedVersion, { settingsPage = SettingsPage.Main }, content,
+                    )
+                }
             }
         }
     }
@@ -310,7 +347,7 @@ private fun MusicApp(model: MusicViewModel) {
             onWatch = if (track.localUri == null && !fullscreen) {
                 { model.watch(listOf(track), 0) }
             } else null,
-            onSettings = if (fullscreen) ({ settingsOpen = true }) else null,
+            onSettings = if (fullscreen) ({ openSettings() }) else null,
             onAddToPlaylist = { addingToPlaylist = track },
             onRemoveFromPlaylist = currentPlaylistId?.let { id ->
                 { model.removeFromPlaylist(id, track.id) }
@@ -341,11 +378,4 @@ private fun MusicApp(model: MusicViewModel) {
             cancel = model::cancelSleepTimer,
         )
     }
-    if (settingsOpen) {
-        PlaybackSettingsSheet(model.dataSaver, model::updateDataSaver, model.wifiDownloads,
-            model::updateWifiDownloads, openUpdates = { settingsOpen = false; updatesOpen = true }) {
-            settingsOpen = false
-        }
-    }
-    if (updatesOpen) AppUpdatesSheet(model.appUpdates, ::requestNotifications) { updatesOpen = false }
 }
