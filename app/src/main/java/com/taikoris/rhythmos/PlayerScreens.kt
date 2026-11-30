@@ -393,6 +393,7 @@ internal fun TrackActions(
     close: () -> Unit,
     onFavorite: () -> Unit,
     onPlayNext: () -> Unit,
+    onAddToQueue: () -> Unit,
     onWatch: (() -> Unit)?,
     onSettings: (() -> Unit)?,
     onAddToPlaylist: () -> Unit,
@@ -450,6 +451,7 @@ internal fun TrackActions(
                 }
             }
             SheetAction(Icons.AutoMirrored.Outlined.PlaylistPlay, "Play next") { close(); onPlayNext() }
+            SheetAction(Icons.AutoMirrored.Outlined.QueueMusic, "Add to queue") { close(); onAddToQueue() }
             if (onRadio != null) SheetAction(Icons.Outlined.Radio, "Start song radio") { close(); onRadio() }
             if (onWatch != null) {
                 SheetAction(Icons.Outlined.Videocam, "Watch video") { close(); onWatch() }

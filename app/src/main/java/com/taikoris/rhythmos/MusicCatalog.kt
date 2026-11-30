@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -96,6 +98,33 @@ internal class MusicCatalog {
         val body = cursor?.let(::continuationBody) ?: JSONObject().put("browseId", group.id)
             .apply { group.params?.let { put("params", it) } }
         return parseCollection(webCall(MUSIC_ORIGIN, "browse", body))
+    }
+
+    suspend fun followCollection(source: QueuePage, existing: Set<String>): CatalogPage<Track> {
+        val visited = mutableSetOf<String>()
+        var cursor: String? = source.cursor
+        while (cursor != null && visited.add(cursor)) {
+            currentCoroutineContext().ensureActive()
+            val page = collection(source.group, cursor)
+            val fresh = page.items.filterNot { it.id in existing }
+            cursor = page.next?.takeUnless { it in visited }
+            if (fresh.isNotEmpty()) return CatalogPage(fresh, cursor)
+        }
+        return CatalogPage(emptyList(), null)
+    }
+
+    suspend fun fullCollection(group: CatalogGroup, loaded: List<Track>, next: String?): List<Track> {
+        val first = if (loaded.isEmpty()) collection(group) else CatalogPage(loaded, next)
+        val tracks = first.items.associateByTo(linkedMapOf(), Track::id)
+        val visited = mutableSetOf<String>()
+        var cursor = first.next
+        while (cursor != null && visited.add(cursor)) {
+            currentCoroutineContext().ensureActive()
+            val page = collection(group, cursor)
+            page.items.forEach { tracks.putIfAbsent(it.id, it) }
+            cursor = page.next
+        }
+        return tracks.values.toList()
     }
 
     fun radio(track: Track): List<Track> {

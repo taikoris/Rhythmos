@@ -165,6 +165,7 @@ class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
     private var resume: PlaybackResume? = null
     private var continuity: AudioContinuity? = null
+    private var autoplay: QueueAutoplay? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -188,6 +189,7 @@ class PlaybackService : MediaSessionService() {
             .build()
         resume = PlaybackResume(this, player)
         continuity = AudioContinuity(app, player)
+        autoplay = QueueAutoplay(app, player)
         app.sleepTimer.attach(player)
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).putExtra(OPEN_PLAYER, true),
@@ -214,6 +216,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         (application as RhythmosApp).sleepTimer.detach()
+        autoplay?.close()
+        autoplay = null
         continuity?.close()
         continuity = null
         resume?.close()

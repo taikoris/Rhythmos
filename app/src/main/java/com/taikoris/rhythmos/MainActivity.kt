@@ -196,6 +196,16 @@ private fun MusicApp(model: MusicViewModel) {
         requestNotifications()
     }
 
+    fun savePlaylist(tracks: List<Track>) = withStoragePermission {
+        model.addDownloads(tracks, resumePaused = true)
+        requestNotifications()
+    }
+
+    fun downloadCatalogPlaylist() = withStoragePermission {
+        model.saveCatalogPlaylist(download = true)
+        requestNotifications()
+    }
+
     fun openSettings(target: SettingsPage = SettingsPage.Main) {
         if (page != Page.Settings) {
             settingsOrigin = page
@@ -304,7 +314,7 @@ private fun MusicApp(model: MusicViewModel) {
                     actions = { actions = nowPlaying }, modifier = content,
                 )
             } else if (catalogGroup != null) {
-                CatalogGroupScreen(catalogGroup, model, { actions = it }, content)
+                CatalogGroupScreen(catalogGroup, model, { actions = it }, ::downloadCatalogPlaylist, content)
             } else when (page) {
                 Page.Discover -> DiscoverScreen(
                     model, { actions = it },
@@ -320,7 +330,7 @@ private fun MusicApp(model: MusicViewModel) {
                     playlistId, { playlistId = it }, model::play, { actions = it },
                     { importFiles.launch(arrayOf("audio/*")) },
                     { page = Page.Search },
-                    ::save, { openSettings() },
+                    ::savePlaylist, { openSettings() },
                     content,
                 )
                 Page.Settings -> when (settingsPage) {
@@ -344,6 +354,7 @@ private fun MusicApp(model: MusicViewModel) {
             close = { actions = null },
             onFavorite = { model.toggleFavorite(track) },
             onPlayNext = { model.playNext(track) },
+            onAddToQueue = { model.addToQueue(listOf(track)) },
             onWatch = if (track.localUri == null && !fullscreen) {
                 { model.watch(listOf(track), 0) }
             } else null,

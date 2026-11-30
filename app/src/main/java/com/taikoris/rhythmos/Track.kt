@@ -27,13 +27,17 @@ internal data class Track(
         Uri.parse("https://$STREAM_HOST/$id.low.m4a")
     } else uri
 
-    fun mediaItem(lowBandwidth: Boolean = false): MediaItem {
+    fun mediaItem(lowBandwidth: Boolean = false, queuePage: QueuePage? = null, autoplay: Boolean = false): MediaItem {
         val metadata = MediaMetadata.Builder()
             .setTitle(title)
             .setArtist(artist)
             .setArtworkUri(artwork?.let(Uri::parse))
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-            .setExtras(Bundle().apply { putString(TRACK_EXTRA, toJson().toString()) })
+            .setExtras(Bundle().apply {
+                putString(TRACK_EXTRA, toJson().toString())
+                if (queuePage != null) putString(QUEUE_PAGE_EXTRA, queuePage.toJson().toString())
+                if (autoplay) putBoolean(AUTOPLAY_EXTRA, true)
+            })
             .build()
         return MediaItem.Builder()
             .setMediaId(id)

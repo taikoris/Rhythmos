@@ -7,7 +7,9 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 - Discover loads current YouTube Music charts, playlists, and releases. **For you** mixes related songs based on recent plays and likes. Pull down on Discover to refresh and rotate the picks. Search by title or artist or paste a YouTube video link. Use the Songs, Videos, Albums, and Playlists filters to narrow the results.
 - Open a video from search or choose **Video** in Now Playing. The **Audio** and **Video** controls share a continuous audio session, and the video follows the current playback position. The mini player opens the queue, seek controls, and repeat settings.
 - Streaming quality follows the connection. When standard audio stalls, Rhythmos can resume at the same position with a lighter stream. Video waits for audio to buffer. Use **Settings → Data Saver** to favor smaller streams.
-- Save songs to a playlist from their options menu. Open **Library → Playlists** to play, shuffle, rename, or delete a playlist.
+- Save songs from their options menu, or save a YouTube playlist to **Library → Playlists**. Search within a playlist, drag to reorder or use the move arrows, sort, duplicate, share, and add the whole list to the queue.
+- **Download playlist** queues the full playlist, including additional pages from YouTube. The playlist shows how many songs are ready offline.
+- The player loads additional YouTube playlist pages as it approaches the end of the queue. **Settings → Autoplay related songs** continues with recommendations after the final track. Repeat takes precedence over recommendations.
 - Open **Play queue** from Now Playing to shuffle upcoming songs or remove an upcoming track.
 - Rhythmos restores the last song, playback position, repeat setting, and queue when you reopen the app. Tap Play to continue.
 - Open **Lyrics** in Now Playing to follow synced song lyrics or the video's YouTube captions. Tap a timestamped line to seek. The **Captions** tab opens the exact video's transcript when YouTube makes it available, and favors the device language. Loaded lyrics and captions are cached for offline use. [LRCLIB](https://lrclib.net)

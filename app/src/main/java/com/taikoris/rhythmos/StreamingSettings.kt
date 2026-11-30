@@ -22,6 +22,9 @@ internal class StreamingSettings(context: Context) {
         private set
     var wifiDownloads by mutableStateOf(preferences.getBoolean("wifi_downloads", false))
         private set
+    var autoplay by mutableStateOf(preferences.getBoolean("autoplay", true))
+        private set
+    var onAutoplayChanged: (() -> Unit)? = null
 
     fun updateDataSaver(enabled: Boolean) {
         dataSaver = enabled
@@ -31,6 +34,12 @@ internal class StreamingSettings(context: Context) {
     fun updateWifiDownloads(enabled: Boolean) {
         wifiDownloads = enabled
         preferences.edit().putBoolean("wifi_downloads", enabled).apply()
+    }
+
+    fun updateAutoplay(enabled: Boolean) {
+        autoplay = enabled
+        preferences.edit().putBoolean("autoplay", enabled).apply()
+        onAutoplayChanged?.invoke()
     }
 
     fun preferLowAudio(): Boolean {

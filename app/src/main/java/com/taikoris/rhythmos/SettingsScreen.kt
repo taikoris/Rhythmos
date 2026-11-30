@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.OpenInNew
+import androidx.compose.material.icons.outlined.Radio
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.HorizontalDivider
@@ -63,6 +64,11 @@ internal fun SettingsScreen(model: MusicViewModel, open: (SettingsPage) -> Unit,
             SettingsSwitch(
                 Icons.Outlined.Tune, "Data Saver", "Use smaller streams to reduce mobile data and buffering.",
                 model.dataSaver, model::updateDataSaver,
+            )
+            SettingsDivider()
+            SettingsSwitch(
+                Icons.Outlined.Radio, "Autoplay related songs", "Keep listening after the last song in your queue.",
+                model.autoplay, model::updateAutoplay,
             )
         }
         SettingsSection("Downloads") {

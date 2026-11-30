@@ -8,7 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
-internal data class Playlist(val id: String, val name: String, val tracks: List<Track>)
+internal data class Playlist(val id: String, val name: String, val tracks: List<Track>, val sourceId: String? = null)
 
 internal class MusicLibrary(private val context: Context) {
     private val resolver = context.contentResolver
@@ -21,7 +21,8 @@ internal class MusicLibrary(private val context: Context) {
     }
 
     fun readPlaylists(): List<Playlist> = readArray("playlists").readObjects { json ->
-        Playlist(json.getString("id"), json.getString("name"), json.getJSONArray("tracks").toTracks())
+        Playlist(json.getString("id"), json.getString("name"),
+            json.getJSONArray("tracks").toTracks().distinctBy(Track::id), json.optString("sourceId").ifBlank { null })
     }
 
     fun savePlaylists(playlists: List<Playlist>) {
@@ -30,6 +31,7 @@ internal class MusicLibrary(private val context: Context) {
             json.put(JSONObject()
                 .put("id", playlist.id)
                 .put("name", playlist.name)
+                .put("sourceId", playlist.sourceId)
                 .put("tracks", playlist.tracks.toJson()))
         }
         preferences.edit().putString("playlists", json.toString()).apply()

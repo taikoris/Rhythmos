@@ -68,7 +68,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     ).buildAsync()
     private var controller: MediaController? = null
     private var pendingPlayback: PendingPlayback? = null
-    private data class PendingPlayback(val tracks: List<Track>, val index: Int)
+    private data class PendingPlayback(val tracks: List<Track>, val index: Int, val page: QueuePage?)
 
     var playback by mutableStateOf(Playback())
         private set
@@ -129,6 +129,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         private set
     var playlists by mutableStateOf(library.readPlaylists())
         private set
+    var savingCatalog by mutableStateOf(false)
+        private set
     val sleepDeadline get() = app.sleepTimer.deadline
     var message by mutableStateOf<String?>(null)
         private set
@@ -165,7 +167,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                 controller = player
                 player.addListener(playerListener)
                 showPlayer(player)
-                pendingPlayback?.let { playQueue(it.tracks, it.index) }
+                pendingPlayback?.let { playQueue(it.tracks, it.index, it.page) }
                 pendingPlayback = null
             }.onFailure {
                 pendingPlayback = null
@@ -362,16 +364,27 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (playback.track?.id != track.id) playQueue(tracks, index)
     }
 
-    private fun playQueue(tracks: List<Track>, index: Int) {
+    fun playCatalogGroup(index: Int = 0, video: Boolean = false) {
+        val group = catalogGroup ?: return
+        val track = groupTracks.getOrNull(index) ?: return
+        watchingVideo = video && track.localUri == null
+        if (watchingVideo) {
+            playerOpen = true
+            if (playback.track?.id == track.id) return
+        }
+        playQueue(groupTracks, index, groupNext?.let { QueuePage(group, it) })
+    }
+
+    private fun playQueue(tracks: List<Track>, index: Int, page: QueuePage? = null) {
         radioJob?.cancel()
         val player = controller ?: run {
-            pendingPlayback = PendingPlayback(tracks, index)
+            pendingPlayback = PendingPlayback(tracks, index, page)
             return
         }
         val lowBandwidth = app.streamingSettings.preferLowAudio()
         val downloaded = offline.filter { it.state == Download.STATE_COMPLETED }.map { it.track.id }.toSet()
-        val items = tracks.map { track ->
-            track.mediaItem(lowBandwidth && track.id !in downloaded)
+        val items = tracks.mapIndexed { position, track ->
+            track.mediaItem(lowBandwidth && track.id !in downloaded, page.takeIf { position == tracks.lastIndex })
         }
         player.setMediaItems(items, index, C.TIME_UNSET)
         player.prepare()
@@ -412,6 +425,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun updateDataSaver(enabled: Boolean) = app.streamingSettings.updateDataSaver(enabled)
+    val autoplay get() = app.streamingSettings.autoplay
+    fun updateAutoplay(enabled: Boolean) = app.streamingSettings.updateAutoplay(enabled)
 
     fun updateWifiDownloads(enabled: Boolean) {
         app.streamingSettings.updateWifiDownloads(enabled)
@@ -429,6 +444,19 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             offline.none { it.track.id == track.id && it.state == Download.STATE_COMPLETED }
         player.addMediaItem(player.currentMediaItemIndex + 1, track.mediaItem(lowBandwidth))
         message = "Added to play next"
+    }
+
+    fun addToQueue(tracks: List<Track>) {
+        val player = controller
+        if (tracks.isEmpty()) return
+        if (player == null || player.mediaItemCount == 0) {
+            play(tracks)
+            return
+        }
+        val lowBandwidth = app.streamingSettings.preferLowAudio()
+        val downloaded = offline.filter { it.state == Download.STATE_COMPLETED }.map { it.track.id }.toSet()
+        player.addMediaItems(tracks.map { it.mediaItem(lowBandwidth && it.id !in downloaded) })
+        message = if (tracks.size == 1) "Added to queue" else "Added ${tracks.size} songs to queue"
     }
 
     fun shuffleUpcoming() {
@@ -529,6 +557,52 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         savePlaylists(playlists.filterNot { it.id == id })
     }
 
+    fun duplicatePlaylist(id: String) {
+        val original = playlists.firstOrNull { it.id == id } ?: return
+        val name = "${original.name.take(53)} (copy)"
+        savePlaylists(listOf(Playlist(UUID.randomUUID().toString(), name, original.tracks)) + playlists)
+        message = "Created $name"
+    }
+
+    fun reorderPlaylist(id: String, order: List<String>) {
+        val playlist = playlists.firstOrNull { it.id == id } ?: return
+        val byId = playlist.tracks.associateBy(Track::id)
+        val arranged = order.distinct().mapNotNull(byId::get)
+        val moved = arranged.map(Track::id).toSet()
+        val tracks = arranged + playlist.tracks.filterNot { it.id in moved }
+        if (tracks == playlist.tracks) return
+        savePlaylists(playlists.map { if (it.id == id) it.copy(tracks = tracks) else it })
+        message = "Playlist order saved"
+    }
+
+    fun saveCatalogPlaylist(download: Boolean = false) {
+        val group = catalogGroup ?: return
+        if (savingCatalog || !download && playlists.any { it.sourceId == group.id }) return
+        val loaded = groupTracks
+        val next = groupNext
+        savingCatalog = true
+        viewModelScope.launch {
+            try {
+                val tracks = withContext(Dispatchers.IO) { app.catalog.fullCollection(group, loaded, next) }
+                if (tracks.isEmpty()) {
+                    message = "No songs to save."
+                    return@launch
+                }
+                if (playlists.none { it.sourceId == group.id }) {
+                    val playlist = Playlist(UUID.randomUUID().toString(), group.title.take(60), tracks, group.id)
+                    savePlaylists(listOf(playlist) + playlists)
+                }
+                if (download) addDownloads(tracks, resumePaused = true) else message = "Saved ${tracks.size} songs to Playlists"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: IOException) {
+                message = "Couldn't fetch the full playlist. Try again."
+            } finally {
+                savingCatalog = false
+            }
+        }
+    }
+
     fun addToPlaylist(id: String, track: Track) {
         val playlist = playlists.firstOrNull { it.id == id } ?: return
         if (playlist.tracks.any { it.id == track.id }) return
@@ -551,17 +625,21 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         playlists = updated
     }
 
-    fun addDownloads(tracks: List<Track>) {
+    fun addDownloads(tracks: List<Track>, resumePaused: Boolean = false) {
         val existing = offline.associateBy { it.track.id }
-        val pending = tracks.distinctBy(Track::id).filter { track ->
+        val available = tracks.distinctBy(Track::id).filter { it.youtubeVideoId != null }
+        val pending = available.filter { track ->
             val state = existing[track.id]?.state
-            track.localUri == null && (state == null || state == Download.STATE_FAILED)
+            state == null || state == Download.STATE_FAILED
         }
-        if (pending.isEmpty()) {
+        val paused = if (resumePaused) available.filter { existing[it.id]?.state == Download.STATE_STOPPED } else emptyList()
+        val count = pending.size + paused.size
+        if (count == 0) {
             message = "These songs are already saved or queued."
             return
         }
         try {
+            paused.forEach { setDownloadPaused(it, false) }
             for (track in pending) {
                 val request = DownloadRequest.Builder(track.id, track.uri)
                     .setMimeType(MimeTypes.AUDIO_MP4)
@@ -569,7 +647,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
                     .build()
                 DownloadService.sendAddDownload(app, OfflineService::class.java, request, true)
             }
-            message = if (pending.size == 1) "Saving to Downloads/Rhythmos" else "Queued ${pending.size} songs"
+            message = if (count == 1) "Saving to Downloads/Rhythmos" else "Queued $count songs"
         } catch (error: IllegalStateException) {
             message = "Open Rhythmos to start the download."
         }

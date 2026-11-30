@@ -1,5 +1,6 @@
 package com.taikoris.rhythmos
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -16,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,8 +26,10 @@ import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -54,10 +56,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.media3.exoplayer.offline.Download
 
 @Composable
 internal fun PlaylistRow(playlist: Playlist, onOpen: () -> Unit) {
@@ -88,29 +92,96 @@ internal fun PlaylistDetail(
     var showMenu by remember { mutableStateOf(false) }
     var rename by rememberSaveable(playlist.id) { mutableStateOf(false) }
     var confirmDelete by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var editing by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var searching by rememberSaveable(playlist.id) { mutableStateOf(false) }
+    var query by rememberSaveable(playlist.id) { mutableStateOf("") }
+    val context = LocalContext.current
     val tracks = playlist.tracks
-    val saved = model.offline.filter { it.state != androidx.media3.exoplayer.offline.Download.STATE_FAILED }
-        .map { it.track.id }.toSet()
-    val downloadable = tracks.filter { it.localUri == null && it.id !in saved }
+    if (editing) {
+        PlaylistOrderEditor(playlist, {
+            model.reorderPlaylist(playlist.id, it)
+            editing = false
+        }, { editing = false }, modifier)
+        return
+    }
+    val visible = tracks.filter {
+        val term = query.trim()
+        term.isEmpty() || it.title.contains(term, ignoreCase = true) || it.artist.contains(term, ignoreCase = true)
+    }
+    val downloads = model.offline.associateBy { it.track.id }
+    val sources = tracks.filter { it.youtubeVideoId != null }
+    val complete = sources.count { downloads[it.id]?.state == Download.STATE_COMPLETED }
+    val downloadable = sources.filter {
+        downloads[it.id]?.state in setOf(null, Download.STATE_FAILED, Download.STATE_STOPPED)
+    }
     LazyColumn(modifier, contentPadding = PagePadding) {
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 IconButton(onClick = close) {
                     Icon(Icons.AutoMirrored.Outlined.ArrowBack, "Back to playlists")
                 }
-                Box {
-                    IconButton(onClick = { showMenu = true }) {
-                        Icon(Icons.Outlined.MoreHoriz, "Playlist options")
+                Row {
+                    if (tracks.isNotEmpty()) {
+                        IconButton(onClick = {
+                            searching = !searching
+                            if (!searching) query = ""
+                        }) {
+                            Icon(if (searching) Icons.Outlined.Close else Icons.Outlined.Search,
+                                if (searching) "Close playlist search" else "Search this playlist")
+                        }
                     }
-                    DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
-                        DropdownMenuItem(text = { Text("Rename playlist") }, onClick = {
-                            showMenu = false
-                            rename = true
-                        })
-                        DropdownMenuItem(text = { Text("Delete playlist") }, onClick = {
-                            showMenu = false
-                            confirmDelete = true
-                        })
+                    Box {
+                        IconButton(onClick = { showMenu = true }) {
+                            Icon(Icons.Outlined.MoreHoriz, "Playlist options")
+                        }
+                        DropdownMenu(expanded = showMenu, onDismissRequest = { showMenu = false }) {
+                            if (tracks.size > 1) {
+                                DropdownMenuItem(text = { Text("Reorder songs") }, onClick = {
+                                    showMenu = false
+                                    editing = true
+                                })
+                                DropdownMenuItem(text = { Text("Sort by title") }, onClick = {
+                                    showMenu = false
+                                    model.reorderPlaylist(playlist.id, tracks.sortedBy { it.title.lowercase() }.map(Track::id))
+                                })
+                                DropdownMenuItem(text = { Text("Sort by artist") }, onClick = {
+                                    showMenu = false
+                                    model.reorderPlaylist(playlist.id, tracks.sortedWith(
+                                        compareBy<Track> { it.artist.lowercase() }.thenBy { it.title.lowercase() },
+                                    ).map(Track::id))
+                                })
+                            }
+                            if (tracks.isNotEmpty()) {
+                                DropdownMenuItem(text = { Text("Add playlist to queue") }, onClick = {
+                                    showMenu = false
+                                    model.addToQueue(tracks)
+                                })
+                                DropdownMenuItem(text = { Text("Share track list") }, onClick = {
+                                    showMenu = false
+                                    val text = buildString {
+                                        appendLine(playlist.name)
+                                        for (track in tracks) {
+                                            appendLine("${track.title} · ${track.artist}")
+                                            track.youtubeVideoId?.let { appendLine("https://youtu.be/$it") }
+                                        }
+                                    }
+                                    context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+                                        .putExtra(Intent.EXTRA_TEXT, text), "Share playlist"))
+                                })
+                            }
+                            DropdownMenuItem(text = { Text("Duplicate playlist") }, onClick = {
+                                showMenu = false
+                                model.duplicatePlaylist(playlist.id)
+                            })
+                            DropdownMenuItem(text = { Text("Rename playlist") }, onClick = {
+                                showMenu = false
+                                rename = true
+                            })
+                            DropdownMenuItem(text = { Text("Delete playlist") }, onClick = {
+                                showMenu = false
+                                confirmDelete = true
+                            })
+                        }
                     }
                 }
             }
@@ -136,18 +207,35 @@ internal fun PlaylistDetail(
                         }
                     }
                 }
-                if (downloadable.isNotEmpty()) {
-                    TextButton(onClick = { save(downloadable) }) {
-                        Icon(Icons.Outlined.Download, null, Modifier.size(19.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = search) {
+                        Icon(Icons.Outlined.Add, null, Modifier.size(19.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text("Download playlist")
+                        Text("Add songs")
+                    }
+                    if (downloadable.isNotEmpty()) {
+                        TextButton(onClick = { save(downloadable) }) {
+                            Icon(Icons.Outlined.Download, null, Modifier.size(19.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Download playlist")
+                        }
                     }
                 }
+                if (sources.isNotEmpty() && sources.any { it.id in downloads }) {
+                    Text("$complete of ${sources.size} songs downloaded", color = Secondary,
+                        style = MaterialTheme.typography.bodySmall)
+                }
+                if (searching) {
+                    OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 8.dp),
+                        singleLine = true, label = { Text("Find in playlist") })
+                }
+                if (visible.isEmpty()) Text("No matching songs", color = Secondary, modifier = Modifier.padding(top = 8.dp))
                 Spacer(Modifier.height(10.dp))
             }
         }
-        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
-            TrackRow(track, { model.play(tracks, index) }, { actions(track) })
+        items(visible, key = Track::id) { track ->
+            TrackRow(track, { model.play(tracks, tracks.indexOf(track)) }, { actions(track) },
+                isDownloaded = downloads[track.id]?.state == Download.STATE_COMPLETED)
         }
     }
     if (rename) {

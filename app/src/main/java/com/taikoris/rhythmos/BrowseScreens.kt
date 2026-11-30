@@ -102,9 +102,11 @@ internal fun CatalogGroupScreen(
     group: CatalogGroup,
     model: MusicViewModel,
     actions: (Track) -> Unit,
+    saveOffline: () -> Unit,
     modifier: Modifier,
 ) {
     val tracks = model.groupTracks
+    val saved = model.playlists.any { it.sourceId == group.id }
     LazyColumn(modifier, contentPadding = PagePadding) {
         item {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -127,15 +129,24 @@ internal fun CatalogGroupScreen(
                 }
             }
             if (tracks.isNotEmpty()) {
-                Button(onClick = { model.play(tracks) }) {
-                    Icon(Icons.Filled.PlayArrow, null)
-                    Spacer(Modifier.width(6.dp))
-                    Text("Play all")
+                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { model.playCatalogGroup() }) {
+                        Icon(Icons.Filled.PlayArrow, null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Play all")
+                    }
+                    TextButton(enabled = !saved && !model.savingCatalog, onClick = { model.saveCatalogPlaylist() }) {
+                        Text(if (saved) "Saved to Playlists" else "Save playlist")
+                    }
+                    TextButton(enabled = !model.savingCatalog, onClick = saveOffline) {
+                        Text("Download playlist")
+                    }
                 }
+                if (model.savingCatalog) CatalogLoading("Fetching the full playlist")
             }
         }
-        itemsIndexed(tracks, key = { _, track -> track.id }) { _, track ->
-            TrackRow(track, { model.playCatalogTrack(tracks, track) }, { actions(track) }, watch = track.isVideo)
+        itemsIndexed(tracks, key = { _, track -> track.id }) { index, track ->
+            TrackRow(track, { model.playCatalogGroup(index, track.isVideo) }, { actions(track) }, watch = track.isVideo)
         }
         item {
             when {

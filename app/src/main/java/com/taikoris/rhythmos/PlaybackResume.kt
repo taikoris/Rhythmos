@@ -32,7 +32,11 @@ internal class PlaybackResume(context: Context, private val player: Player) : Pl
             val index = preferences.getInt("index", 0)
             val duration = preferences.getLong("duration", 0)
             val items = JSONArray(serialized).objects().mapIndexed { itemIndex, entry ->
-                val item = Track.fromJson(entry.getJSONObject("track")).mediaItem(entry.optBoolean("lowBandwidth"))
+                val item = Track.fromJson(entry.getJSONObject("track")).mediaItem(
+                    entry.optBoolean("lowBandwidth"),
+                    entry.optJSONObject("page")?.let(QueuePage::fromJson),
+                    entry.optBoolean("autoplay"),
+                )
                 if (itemIndex == index && duration > 0) {
                     item.buildUpon().setMediaMetadata(item.mediaMetadata.buildUpon().setDurationMs(duration).build()).build()
                 } else item
@@ -70,7 +74,8 @@ internal class PlaybackResume(context: Context, private val player: Player) : Pl
             val track = Track.fromItem(item) ?: return null
             val lowBandwidth = track.localUri == null &&
                 item.localConfiguration?.uri?.lastPathSegment?.endsWith(".low.m4a") == true
-            items.put(JSONObject().put("track", track.toJson()).put("lowBandwidth", lowBandwidth))
+            items.put(JSONObject().put("track", track.toJson()).put("lowBandwidth", lowBandwidth)
+                .put("page", item.queuePage()?.toJson()).put("autoplay", item.isAutoplay()))
         }
         return items.toString()
     }
