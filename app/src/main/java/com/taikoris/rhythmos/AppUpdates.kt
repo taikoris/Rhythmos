@@ -49,7 +49,10 @@ internal data class AppUpdateState(
     val downloading: Boolean = false,
     val progress: Float? = null,
     val problem: String? = null,
-)
+    val seenVersions: Set<String> = emptySet(),
+) {
+    val pendingPrompt get() = release?.takeUnless { it.tag.removePrefix("v") in seenVersions }
+}
 
 internal class AppUpdates(
     private val context: Context,
@@ -70,11 +73,14 @@ internal class AppUpdates(
         release = initialRelease,
         checkedAt = lastCheckedAt(),
         ready = initialRelease?.let(::hasApk) == true,
+        seenVersions = preferences.getStringSet("seen_update_versions", emptySet()).orEmpty().toSet(),
     ))
     val state = mutableState.asStateFlow()
     private var periodicScheduled = false
+    @Volatile private var activityVisible = false
 
     fun start() {
+        activityVisible = true
         val work = WorkManager.getInstance(context)
         if (!periodicScheduled) {
             periodicScheduled = true
@@ -96,6 +102,18 @@ internal class AppUpdates(
             notify(release, ready)
             scheduleAutomaticDownload()
         }
+    }
+
+    fun stop() {
+        activityVisible = false
+        val current = state.value
+        current.pendingPrompt?.let { notify(it, current.ready) }
+    }
+
+    fun markUpdateSeen(release: AppRelease) {
+        val version = release.tag.removePrefix("v")
+        mutableState.update { it.copy(seenVersions = it.seenVersions + version) }
+        preferences.edit().putStringSet("seen_update_versions", state.value.seenVersions).apply()
     }
 
     suspend fun check(force: Boolean = false): Boolean = checkLock.withLock {
@@ -272,16 +290,18 @@ internal class AppUpdates(
     }
 
     private fun notify(release: AppRelease, ready: Boolean) {
+        if (!ready && (activityVisible || release.tag.removePrefix("v") in state.value.seenVersions)) return
         if (Build.VERSION.SDK_INT >= 33 &&
             context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) return
         val key = "${release.sha256}:$ready"
         if (preferences.getString("notification", null) == key || !notifications.areNotificationsEnabled()) return
-        notifications.createNotificationChannel(NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT))
+        val channel = notificationChannel(ready)
+        if (notifications.getNotificationChannel(channel)?.importance == NotificationManager.IMPORTANCE_NONE) return
         val open = PendingIntent.getActivity(context, NOTIFICATION_ID,
             Intent(context, MainActivity::class.java).putExtra(OPEN_UPDATES, true),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        val notification = Notification.Builder(context, CHANNEL)
+        val notification = Notification.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_download).setContentTitle("Rhythmos ${release.tag}")
             .setContentText(if (ready) "Update ready to install" else "A new app update is available")
             .setContentIntent(open).setAutoCancel(true)
@@ -296,6 +316,21 @@ internal class AppUpdates(
         } catch (_: SecurityException) {
             // Notification permission may change while the app is checking for updates.
         }
+    }
+
+    private fun notificationChannel(ready: Boolean): String {
+        val existing = notifications.getNotificationChannel(CHANNEL)
+        val preserveImportance = existing != null && (
+            existing.importance < NotificationManager.IMPORTANCE_DEFAULT ||
+                Build.VERSION.SDK_INT >= 29 && existing.hasUserSetImportance()
+            )
+        val channel = if (!ready && !preserveImportance) {
+            NotificationChannel(ALERT_CHANNEL, "New version alerts", NotificationManager.IMPORTANCE_HIGH)
+        } else {
+            NotificationChannel(CHANNEL, "App updates", NotificationManager.IMPORTANCE_DEFAULT)
+        }
+        notifications.createNotificationChannel(channel)
+        return channel.id
     }
 
     private fun readCache(): AppRelease? = runCatching {
@@ -319,6 +354,7 @@ internal class AppUpdates(
         private const val CHECK_AGE_MS = 30 * 60 * 1_000L
         private const val AUTOMATIC_TAG = "app-update-automatic"
         private const val CHANNEL = "app_updates"
+        private const val ALERT_CHANNEL = "app_update_alerts"
         private const val NOTIFICATION_ID = 20
     }
 }

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -23,7 +24,6 @@ import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Lightbulb
 import androidx.compose.material.icons.outlined.Link
-import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -37,6 +37,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
@@ -62,7 +63,22 @@ internal fun AboutScreen(version: String, close: () -> Unit, showThirdParty: () 
             }
         }
         SettingsSection("Credits") {
-            SettingsRow(Icons.Outlined.Person, "FarhanZihadi", "Core development and maintenance")
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                Image(
+                    painterResource(R.drawable.farhanzihadi_avatar),
+                    contentDescription = null,
+                    modifier = Modifier.size(48.dp).clip(CircleShape),
+                    contentScale = ContentScale.Crop,
+                )
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("FarhanZihadi", style = MaterialTheme.typography.titleMedium)
+                    Text("Core development and maintenance", color = Secondary, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
             FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { openLink("https://github.com/FarhanZihadi") }, modifier = Modifier.heightIn(min = 48.dp)) {
@@ -76,7 +92,9 @@ internal fun AboutScreen(version: String, close: () -> Unit, showThirdParty: () 
                 }
             }
             SettingsDivider()
-            SettingsRow(Icons.Outlined.Lightbulb, "Sakibul Hasan Nirob (Heisenberg)", "Original idea")
+            SettingsLink(Icons.Outlined.Lightbulb, "Sakibul Hasan Nirob (Heisenberg)", "Original idea · Facebook", external = true) {
+                openLink("https://www.facebook.com/ThunderEmper0r")
+            }
             SettingsDivider()
             SettingsLink(Icons.Outlined.Groups, "GitHub contributors", external = true) { openLink("$PROJECT_URL/graphs/contributors") }
         }

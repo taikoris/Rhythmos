@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -27,6 +29,29 @@ import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
+
+@Composable
+internal fun UpdateAvailableDialog(
+    release: AppRelease,
+    installedVersion: String,
+    ready: Boolean,
+    dismiss: () -> Unit,
+    openUpdates: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = dismiss,
+        icon = { Icon(Icons.Outlined.SystemUpdate, contentDescription = null, tint = Amber) },
+        title = { Text(if (ready) "Update ready to install" else "New update available") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Rhythmos ${release.tag}", style = MaterialTheme.typography.titleMedium)
+                Text("Installed version $installedVersion", color = Secondary)
+            }
+        },
+        confirmButton = { Button(onClick = openUpdates) { Text("View update") } },
+        dismissButton = { TextButton(onClick = dismiss) { Text("Later") } },
+    )
+}
 
 @Composable
 internal fun AppUpdatesScreen(updates: AppUpdates, requestNotifications: () -> Unit, close: () -> Unit, modifier: Modifier) {

@@ -20,7 +20,7 @@
 
 ## Install and update
 
-Rhythmos runs on **Android 8.0 and newer**. Open the downloaded APK in Android's installer. For later releases, use **Settings → App updates** to check for updates or enable auto-download on unmetered connections. Rhythmos verifies the APK before opening the installer.
+Rhythmos runs on **Android 8.0 and newer**. Open the downloaded APK in Android's installer. Rhythmos shows a pop-up when it finds a new release while open and can send an Android notification in the background. Use **Settings → App updates** to check manually or enable auto-download on unmetered connections. Rhythmos verifies the APK before opening the installer.
 
 The download badge totals downloads of **Rhythmos.apk** across GitHub Releases. Repeat downloads and updates can increase the count. The badge reads public release statistics and requires no in-app tracking.
 

@@ -63,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.exoplayer.offline.Download
 import kotlinx.coroutines.delay
 
@@ -82,6 +83,11 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         library.appUpdates.start()
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) library.appUpdates.stop()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -276,6 +282,14 @@ private fun MusicApp(model: MusicViewModel) {
     }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val catalogGroup = model.catalogGroup
+    val updates = model.appUpdates
+    val updateState by updates.state.collectAsStateWithLifecycle()
+    val updatePrompt = updateState.pendingPrompt
+    val showingUpdates = !fullscreen && catalogGroup == null &&
+        page == Page.Settings && settingsPage == SettingsPage.Updates
+    LaunchedEffect(showingUpdates, updatePrompt) {
+        if (showingUpdates && updatePrompt != null) updates.markUpdateSeen(updatePrompt)
+    }
     val viewingPlaylist = page == Page.Library && collection == Collection.Playlists && playlistId != null
     BackHandler(fullscreen || catalogGroup != null || page != Page.Discover) {
         when {
@@ -437,6 +451,21 @@ private fun MusicApp(model: MusicViewModel) {
             close = { timerOpen = false },
             start = model::startSleepTimer,
             cancel = model::cancelSleepTimer,
+        )
+    }
+    val playerSheetOpen = fullscreen && (queueOpen || saveQueueOpen || lyricsOpen || timerOpen)
+    if (updatePrompt != null && !showingUpdates && !updatesRequest && !keyboardVisible &&
+        actions == null && addingToPlaylist == null && !playerSheetOpen
+    ) {
+        UpdateAvailableDialog(
+            release = updatePrompt,
+            installedVersion = updates.installedVersion,
+            ready = updateState.ready,
+            dismiss = { updates.markUpdateSeen(updatePrompt) },
+            openUpdates = {
+                updates.markUpdateSeen(updatePrompt)
+                openSettings(SettingsPage.Updates)
+            },
         )
     }
 }
