@@ -10,13 +10,22 @@ import org.json.JSONObject
 
 internal const val RELEASES_URL = "https://github.com/taikoris/Rhythmos/releases"
 
-internal data class AppRelease(val tag: String, val size: Long, val sha256: String, val notes: String) {
-    val downloadUrl get() = "$RELEASES_URL/download/$tag/Rhythmos.apk"
-    fun toJson() = JSONObject().put("tag", tag).put("size", size).put("sha256", sha256).put("notes", notes)
+internal data class AppRelease(
+    val tag: String,
+    val size: Long,
+    val sha256: String,
+    val notes: String,
+    val releaseBase: String,
+) {
+    val releaseUrl get() = "$releaseBase/tag/$tag"
+    val downloadUrl get() = "$releaseBase/download/$tag/Rhythmos.apk"
+    fun toJson() = JSONObject().put("tag", tag).put("size", size).put("sha256", sha256)
+        .put("notes", notes).put("releaseBase", releaseBase)
 
     companion object {
         private val versionPattern = Regex("v?([0-9]+)\\.([0-9]+)\\.([0-9]+)")
         private val digestPattern = Regex("[0-9a-f]{64}")
+        private val releaseBasePattern = Regex("https://github\\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/releases")
 
         fun parseLatest(json: JSONObject, installed: String): AppRelease? {
             val tag = json.getString("tag_name")
@@ -24,14 +33,17 @@ internal data class AppRelease(val tag: String, val size: Long, val sha256: Stri
             val apk = json.optJSONArray("assets").objects().firstOrNull {
                 it.optString("name") == "Rhythmos.apk" && it.optString("state") == "uploaded"
             } ?: throw IOException("The release is missing Rhythmos.apk.")
+            val releaseBase = baseBefore(json.optString("html_url"), "/tag/$tag")
+                ?: throw IOException("GitHub did not provide a valid release link.")
             return validated(tag, apk.optLong("size"), apk.optString("digest").removePrefix("sha256:"),
-                json.optString("body").take(6_000))
+                json.optString("body").take(6_000), releaseBase)
         }
 
         fun fromCache(json: JSONObject, installed: String): AppRelease? {
             val tag = json.getString("tag")
             if (!isNewer(tag, installed)) return null
-            return validated(tag, json.getLong("size"), json.getString("sha256"), json.getString("notes"))
+            return validated(tag, json.getLong("size"), json.getString("sha256"), json.getString("notes"),
+                json.optString("releaseBase", RELEASES_URL))
         }
 
         fun version(text: String): List<Int>? {
@@ -46,12 +58,16 @@ internal data class AppRelease(val tag: String, val size: Long, val sha256: Stri
                 ?.let { it.first > it.second }) ?: false
         }
 
-        fun fromPublishedArtifact(tag: String, size: Long, digest: String): AppRelease =
-            validated(tag, size, digest, "")
+        fun baseBefore(url: String, suffix: String): String? =
+            url.takeIf { it.endsWith(suffix) }?.removeSuffix(suffix)?.takeIf(releaseBasePattern::matches)
 
-        private fun validated(tag: String, size: Long, digest: String, notes: String): AppRelease {
+        fun fromPublishedArtifact(tag: String, size: Long, digest: String, releaseBase: String): AppRelease =
+            validated(tag, size, digest, "", releaseBase)
+
+        private fun validated(tag: String, size: Long, digest: String, notes: String, releaseBase: String): AppRelease {
             if (size <= 0 || !digestPattern.matches(digest)) throw IOException("The APK lacks a valid checksum or size.")
-            return AppRelease(tag, size, digest, notes)
+            if (!releaseBasePattern.matches(releaseBase)) throw IOException("The release link is invalid.")
+            return AppRelease(tag, size, digest, notes, releaseBase)
         }
     }
 }

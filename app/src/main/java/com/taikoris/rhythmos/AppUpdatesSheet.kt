@@ -87,7 +87,7 @@ internal fun AppUpdatesSheet(updates: AppUpdates, requestNotifications: () -> Un
                             color = Secondary, style = MaterialTheme.typography.bodyMedium)
                     }
                     TextButton(onClick = {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("$RELEASES_URL/tag/${release.tag}")))
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseUrl)))
                     }) { Text("View release on GitHub") }
                 }
             }

@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
@@ -70,6 +71,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     private data class PendingPlayback(val tracks: List<Track>, val index: Int)
 
     var playback by mutableStateOf(Playback())
+        private set
+    var positionRevision by mutableIntStateOf(0)
         private set
     var playerOpen by mutableStateOf(false)
     var downloadsRequested by mutableStateOf(false)
@@ -143,6 +146,10 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
 
     private val playerListener = object : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) = showPlayer(player)
+
+        override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            positionRevision++
+        }
     }
     private val downloadListener = object : DownloadManager.Listener {
         override fun onInitialized(downloadManager: DownloadManager) = readDownloads()
@@ -398,6 +405,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             player.replaceMediaItems(next, player.mediaItemCount, songs.map {
                 it.mediaItem(lowBandwidth && it.id !in downloaded)
             })
+            if (player.playbackState == Player.STATE_IDLE) player.prepare()
             player.play()
             message = "Song radio added ${songs.size} tracks"
         }
@@ -462,6 +470,11 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             player.playWhenReady && player.playbackState != Player.STATE_ENDED -> player.pause()
             else -> {
                 if (player.playbackState == Player.STATE_ENDED) player.seekToDefaultPosition()
+                if (player.playbackState == Player.STATE_IDLE) {
+                    val duration = player.knownTrackDuration()
+                    if (duration > 0 && player.currentPosition >= duration) player.seekToDefaultPosition()
+                    player.prepare()
+                }
                 player.play()
             }
         }
@@ -488,8 +501,9 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun position(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: 0
-    fun duration(): Long = controller?.duration?.coerceAtLeast(0) ?: 0
+    fun duration(): Long = controller?.knownTrackDuration() ?: 0
     fun seekTo(position: Long) { controller?.seekTo(position) }
+    suspend fun loadLyrics(track: Track): Lyrics = app.lyrics.find(track, duration())
 
     fun toggleFavorite(track: Track) {
         favorites = if (favorites.any { it.id == track.id }) {

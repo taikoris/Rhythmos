@@ -20,30 +20,41 @@ internal class GitHubUpdateFeed(private val http: OkHttpClient) {
     }
 
     private fun latestFromWebsite(installed: String): AppRelease? {
-        val redirectClient = http.newBuilder().followRedirects(false).build()
-        val latestPage = Request.Builder().url("$RELEASES_URL/latest").head().build()
-        val tag = execute(redirectClient, latestPage).use { response ->
-            val location = response.header("Location")?.let(response.request.url::resolve)?.toString()
-            val prefix = "$RELEASES_URL/tag/"
-            if (!response.isRedirect || location?.startsWith(prefix) != true) {
-                throw IOException("GitHub did not provide a stable release link.")
-            }
-            location.removePrefix(prefix)
-        }
+        val (releaseBase, tag) = latestReleasePage()
         if (!AppRelease.isNewer(tag, installed)) return null
 
-        val assets = Request.Builder().url("$RELEASES_URL/expanded_assets/$tag")
+        val assets = Request.Builder().url("$releaseBase/expanded_assets/$tag")
             .header("Accept-Language", "en").build()
         val digest = execute(http, assets).use { response ->
             ASSET_DIGEST.find(response.text())?.groupValues?.get(1)
                 ?: throw IOException("GitHub does not list a checksum for Rhythmos.apk.")
         }
-        val apk = Request.Builder().url("$RELEASES_URL/download/$tag/Rhythmos.apk").head().build()
+        val apk = Request.Builder().url("$releaseBase/download/$tag/Rhythmos.apk").head().build()
         val size = execute(http, apk).use { response ->
             if (!response.isSuccessful) throw IOException("GitHub returned HTTP ${response.code} for Rhythmos.apk.")
             response.header("Content-Length")?.toLongOrNull() ?: 0L
         }
-        return AppRelease.fromPublishedArtifact(tag, size, digest)
+        return AppRelease.fromPublishedArtifact(tag, size, digest, releaseBase)
+    }
+
+    private fun latestReleasePage(): Pair<String, String> {
+        val redirectClient = http.newBuilder().followRedirects(false).build()
+        var page = "$RELEASES_URL/latest"
+        repeat(5) {
+            val request = Request.Builder().url(page).head().build()
+            val target = execute(redirectClient, request).use { response ->
+                response.header("Location")?.takeIf { response.isRedirect }
+                    ?.let(response.request.url::resolve)?.toString()
+            } ?: throw IOException("GitHub did not provide a stable release link.")
+            val tag = target.substringAfterLast('/')
+            val releaseBase = AppRelease.baseBefore(target, "/tag/$tag")
+            if (releaseBase != null) return releaseBase to tag
+            if (AppRelease.baseBefore(target, "/latest") == null) {
+                throw IOException("GitHub redirected to an invalid release link.")
+            }
+            page = target
+        }
+        throw IOException("GitHub redirected the release link too many times.")
     }
 
     private fun execute(client: OkHttpClient, request: Request): Response {
@@ -58,7 +69,7 @@ internal class GitHubUpdateFeed(private val http: OkHttpClient) {
     }
 
     companion object {
-        private const val LATEST_RELEASE_API = "https://api.github.com/repos/taikoris/Rhythmos/releases/latest"
+        private const val LATEST_RELEASE_API = "https://api.github.com/repositories/1476575446/releases/latest"
         private val ASSET_DIGEST = Regex(
             "<clipboard-copy[^>]*aria-label=\"Copy to clipboard digest for Rhythmos\\.apk\"[^>]*value=\"sha256:([0-9a-f]{64})\"",
         )

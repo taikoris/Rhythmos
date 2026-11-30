@@ -34,6 +34,7 @@ import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
@@ -105,7 +106,7 @@ internal fun MiniPlayer(
 ) {
     val playback = model.playback
     var progress by remember(track.id) { mutableFloatStateOf(0f) }
-    LaunchedEffect(track.id, playback.playing, playback.buffering) {
+    LaunchedEffect(track.id, playback.playing, playback.buffering, model.positionRevision) {
         do {
             val duration = model.duration()
             progress = if (duration > 0) (model.position().toFloat() / duration).coerceIn(0f, 1f) else 0f
@@ -165,6 +166,7 @@ internal fun NowPlaying(
     close: () -> Unit,
     queue: () -> Unit,
     timer: () -> Unit,
+    lyrics: () -> Unit,
     actions: () -> Unit,
     modifier: Modifier,
 ) {
@@ -227,7 +229,7 @@ internal fun NowPlaying(
                         track, model,
                         Modifier.weight(0.8f).aspectRatio(artworkAspect).clip(RoundedCornerShape(20.dp)),
                     )
-                    PlayingControls(track, model, queue, Modifier.weight(1f))
+                    PlayingControls(track, model, queue, lyrics, Modifier.weight(1f))
                 }
             } else {
                 Column(
@@ -242,7 +244,7 @@ internal fun NowPlaying(
                             .clip(RoundedCornerShape(20.dp)),
                     )
                     Spacer(Modifier.height(16.dp))
-                    PlayingControls(track, model, queue, Modifier.widthIn(max = 460.dp).fillMaxWidth())
+                    PlayingControls(track, model, queue, lyrics, Modifier.widthIn(max = 460.dp).fillMaxWidth())
                 }
             }
         }
@@ -263,6 +265,7 @@ private fun PlayingControls(
     track: Track,
     model: MusicViewModel,
     queue: () -> Unit,
+    lyrics: () -> Unit,
     modifier: Modifier,
 ) {
     val playback = model.playback
@@ -271,7 +274,7 @@ private fun PlayingControls(
     var duration by remember(track.id) { mutableLongStateOf(model.duration()) }
     var seeking by remember(track.id) { mutableStateOf(false) }
     var seekFraction by remember(track.id) { mutableFloatStateOf(0f) }
-    LaunchedEffect(track.id, playback.playing, playback.buffering) {
+    LaunchedEffect(track.id, playback.playing, playback.buffering, model.positionRevision) {
         do {
             position = model.position()
             duration = model.duration()
@@ -356,6 +359,11 @@ private fun PlayingControls(
             }
             IconButton(onClick = queue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Play queue", tint = Secondary) }
         }
+        TextButton(onClick = lyrics, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
+            Icon(Icons.Outlined.Lyrics, contentDescription = null, modifier = Modifier.size(20.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("Lyrics")
+        }
     }
 }
 
@@ -371,7 +379,7 @@ private fun playbackLabel(state: Playback) = when {
     else -> "Play"
 }
 
-private fun timeLabel(milliseconds: Long): String {
+internal fun timeLabel(milliseconds: Long): String {
     val seconds = milliseconds / 1_000
     return "${seconds / 60}:${(seconds % 60).toString().padStart(2, '0')}"
 }

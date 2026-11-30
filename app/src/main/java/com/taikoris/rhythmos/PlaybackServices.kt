@@ -47,6 +47,7 @@ class RhythmosApp : Application() {
     internal val streamingSettings by lazy { StreamingSettings(this) }
     internal val savedAudio by lazy { SavedAudio(this) }
     internal val updates by lazy { AppUpdates(this) }
+    internal val lyrics by lazy { LyricsRepository(this) }
     private val database by lazy { StandaloneDatabaseProvider(this) }
     private val offlineCache by lazy {
         SimpleCache(File(filesDir, "music"), NoOpCacheEvictor(), database)
@@ -125,6 +126,7 @@ class RhythmosApp : Application() {
 
 class PlaybackService : MediaSessionService() {
     private var session: MediaSession? = null
+    private var resume: PlaybackResume? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -146,6 +148,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        resume = PlaybackResume(this, player)
         app.sleepTimer.attach(player)
         val openApp = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java).putExtra(OPEN_PLAYER, true),
@@ -172,6 +175,8 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         (application as RhythmosApp).sleepTimer.detach()
+        resume?.close()
+        resume = null
         session?.let {
             it.player.release()
             it.release()

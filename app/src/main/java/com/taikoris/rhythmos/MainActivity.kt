@@ -148,6 +148,7 @@ private fun MusicApp(model: MusicViewModel) {
     var actions by remember { mutableStateOf<Track?>(null) }
     var addingToPlaylist by remember { mutableStateOf<Track?>(null) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
     var settingsOpen by rememberSaveable { mutableStateOf(false) }
     var updatesOpen by rememberSaveable { mutableStateOf(false) }
@@ -271,7 +272,7 @@ private fun MusicApp(model: MusicViewModel) {
             if (fullscreen) {
                 NowPlaying(
                     track = nowPlaying, model = model, close = { model.playerOpen = false },
-                    queue = { queueOpen = true }, timer = { timerOpen = true },
+                    queue = { queueOpen = true }, timer = { timerOpen = true }, lyrics = { lyricsOpen = true },
                     actions = { actions = nowPlaying }, modifier = content,
                 )
             } else if (catalogGroup != null) {
@@ -328,6 +329,9 @@ private fun MusicApp(model: MusicViewModel) {
             model.jumpTo(it)
             queueOpen = false
         }
+    }
+    if (lyricsOpen && nowPlaying != null) {
+        LyricsSheet(nowPlaying, model) { lyricsOpen = false }
     }
     if (timerOpen) {
         SleepTimerSheet(

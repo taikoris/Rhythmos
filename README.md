@@ -9,6 +9,8 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 - Use **Playback settings → Data Saver** to request smaller video streams and lower-bitrate audio for the next songs. On a slow connection, video lowers its quality or waits for the audio buffer to recover.
 - Save songs to a playlist from their options menu. Open **Library → Playlists** to play, shuffle, rename, or delete a playlist.
 - Open **Play queue** from Now Playing to shuffle upcoming songs or remove an upcoming track.
+- Rhythmos restores the last song, playback position, repeat setting, and queue when you reopen the app. Tap Play to continue.
+- Open **Lyrics** in Now Playing to follow timed lyrics and tap a line to seek. Matching lyrics are cached for offline use. [LRCLIB](https://lrclib.net)
 - Set a sleep timer from the clock icon in Now Playing. Choose 1 to 180 minutes to pause playback automatically.
 - Use **Download** in a song’s options or **Download playlist** on a saved playlist. **Library → Downloads** shows transfer speed, estimated time remaining, and pause or resume controls. For eligible large files on an unmetered connection, Rhythmos downloads two byte ranges in parallel.
 - Completed songs are saved as `.m4a` files in **Downloads/Rhythmos** and play offline in the app. Use **Save to Downloads** on an older cached song to move it to that folder. Enable **Wi-Fi-only downloads** in playback settings to wait for an unmetered connection.
@@ -28,7 +30,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 For releases, export `RHYTHMOS_RELEASE_KEYSTORE`, `RHYTHMOS_RELEASE_KEY_ALIAS`, `RHYTHMOS_RELEASE_STORE_PASSWORD` and `RHYTHMOS_RELEASE_KEY_PASSWORD`, then run `bash scripts/package-release.sh`. This packages the non-debuggable release build, checks 16 KB ZIP alignment and verifies the APK signature before writing `Rhythmos.apk`. Set `RHYTHMOS_EXPECTED_SIGNER_SHA256` to the installed release certificate digest to check upgrade compatibility when packaging.
 
-Increase `versionCode`, publish a matching stable `vX.Y.Z` GitHub release, and attach the signed `Rhythmos.apk`. Keep the existing package ID and signing certificate for in-place updates. The updater uses the SHA-256 digest published by GitHub for the release asset.
+Increase `versionCode`, publish a matching stable `vX.Y.Z` GitHub release, and attach the signed `Rhythmos.apk`. Keep the existing package ID and signing certificate for in-place updates. The updater looks up releases using the repository's numeric GitHub ID and checks the SHA-256 digest GitHub publishes for the release asset.
 
 ## Audio source
 
