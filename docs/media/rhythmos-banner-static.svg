@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="306" viewBox="0 0 1120 306" role="img" aria-labelledby="title description">
+  <title id="title">Rhythmos</title>
+  <desc id="description">The Rhythmos wordmark beside an amber audio waveform surrounded by solar orbits.</desc>
+  <defs>
+    <clipPath id="frame"><rect width="1120" height="306" rx="24"/></clipPath>
+    <radialGradient id="glow" cx=".75" cy=".46" r=".41">
+      <stop stop-color="#67412C"/>
+      <stop offset=".49" stop-color="#30221F"/>
+      <stop offset="1" stop-color="#14151A"/>
+    </radialGradient>
+    <linearGradient id="edge" x2="1" y2=".7">
+      <stop stop-color="#5C514B"/>
+      <stop offset=".53" stop-color="#464047"/>
+      <stop offset="1" stop-color="#393840"/>
+    </linearGradient>
+    <linearGradient id="ring" x2="1" y2=".78">
+      <stop stop-color="#D9865D" stop-opacity=".24"/>
+      <stop offset=".47" stop-color="#FFC17A" stop-opacity=".74"/>
+      <stop offset="1" stop-color="#E39362" stop-opacity=".2"/>
+    </linearGradient>
+    <radialGradient id="sun" cx=".32" cy=".22" r=".85">
+      <stop stop-color="#FFF0B5"/>
+      <stop offset=".41" stop-color="#FFC17A"/>
+      <stop offset="1" stop-color="#F08B55"/>
+    </radialGradient>
+    <linearGradient id="trail" x2="1" y2="0">
+      <stop stop-color="#FFC17A" stop-opacity="0"/>
+      <stop offset="1" stop-color="#F6C28C"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1120" height="306" fill="url(#glow)"/>
+    <g fill="none" stroke="#B98669" stroke-width="1">
+      <path d="M563 306C676 255 920 258 1120 302" opacity=".17"/>
+      <path d="M591 306C752 274 952 290 1089 306" opacity=".1"/>
+    </g>
+
+    <g fill="none" stroke="url(#ring)">
+      <circle cx="833" cy="153" r="110" stroke-opacity=".7"/>
+      <circle cx="833" cy="153" r="99" stroke-opacity=".4"/>
+      <circle cx="833" cy="153" r="87" stroke-opacity=".62"/>
+      <ellipse cx="833" cy="153" rx="177" ry="58" transform="rotate(-14 833 153)" stroke-opacity=".82"/>
+      <ellipse cx="833" cy="153" rx="149" ry="42" transform="rotate(19 833 153)" stroke-opacity=".38"/>
+    </g>
+    <circle cx="833" cy="153" r="71" fill="#2C211E" stroke="#C98757" stroke-opacity=".85"/>
+    <circle cx="833" cy="153" r="62" fill="url(#sun)"/>
+    <circle cx="833" cy="153" r="60.5" fill="none" stroke="#FFE5AE" stroke-opacity=".44"/>
+    <g class="signal" fill="#2A1D19">
+      <rect x="797" y="146" width="8" height="14" rx="4"/>
+      <rect x="813" y="136" width="8" height="34" rx="4"/>
+      <rect x="829" y="127" width="8" height="52" rx="4"/>
+      <rect x="845" y="140" width="8" height="26" rx="4"/>
+      <rect x="861" y="146" width="8" height="14" rx="4"/>
+    </g>
+    <g class="satellite">
+      <path d="M935 89c26 0 48 4 62 11" fill="none" stroke="url(#trail)" stroke-width="1.8" stroke-linecap="round"/>
+      <circle cx="997" cy="100" r="8" fill="#F6C28C" opacity=".22"/>
+      <circle cx="997" cy="100" r="3.25" fill="#FFE5AE"/>
+    </g>
+    <circle cx="710" cy="205" r="2.3" fill="#FFC17A" opacity=".76"/>
+
+    <!-- Wordmark outlined from the bundled Instrument Sans font at weight 650. -->
+    <path fill="#F5F3EF" d="M81.4 181V106.8H113.6Q121.6 106.8 127.6 109.5Q133.5 112.2 136.7 117.1Q139.9 122 139.9 128.6Q139.9 135 136.7 139.9Q133.5 144.7 127.6 147.4Q121.6 150.2 113.6 150.2H92.9V139.2H113.2Q119.3 139.2 122.6 136.4Q125.8 133.6 125.8 128.6Q125.8 123.6 122.6 120.9Q119.4 118.2 113.2 118.2H96.1V181ZM123.5 181 92.1 142.8H108.1L143.5 181ZM149.5 181V106.8H163.8V181ZM186.3 181V148.1Q186.3 143.5 183.9 141.2Q181.6 138.9 177.1 138.9Q173.2 138.9 170.2 140.7Q167.2 142.4 165.5 145.5Q163.8 148.6 163.8 152.7L162.4 140.1Q165 134.3 170.1 130.9Q175.2 127.4 182.4 127.4Q191.1 127.4 195.8 132.3Q200.5 137.2 200.5 145.3V181ZM214.3 202.1 228.4 170.8 230.9 166.6 245.1 128.5H260.3L228.7 202.1ZM225.7 180.2 204.9 128.5H220.4L237.6 175.5ZM289.6 182.1Q279.7 182.1 275 177.4Q270.2 172.6 270.2 163V116.6L284.5 111.3V163.5Q284.5 167.1 286.5 168.9Q288.5 170.7 292.8 170.7Q294.4 170.7 295.8 170.4Q297.2 170.1 298.4 169.7V180.7Q297.1 181.3 294.8 181.7Q292.5 182.1 289.6 182.1ZM260.3 139.4V128.5H298.4V139.4ZM306.3 181V106.8H320.6V181ZM343.1 181V148.1Q343.1 143.5 340.7 141.2Q338.4 138.9 333.9 138.9Q330 138.9 327 140.7Q324 142.4 322.3 145.5Q320.6 148.6 320.6 152.7L319.2 140.1Q321.8 134.3 326.9 130.9Q332 127.4 339.3 127.4Q347.9 127.4 352.6 132.3Q357.3 137.2 357.3 145.3V181ZM368.1 181V128.5H382V140.8H382.4V181ZM403.5 181V147.4Q403.5 143 401.3 141Q399.1 138.9 395.1 138.9Q391.5 138.9 388.6 140.6Q385.7 142.2 384 145.1Q382.4 148.1 382.4 152.1L381.1 140.1Q383.6 134.3 388.6 130.9Q393.6 127.4 400.4 127.4Q408.5 127.4 413.1 132Q417.7 136.7 417.7 143.8V181ZM438.8 181V147.4Q438.8 143 436.6 141Q434.4 138.9 430.4 138.9Q426.9 138.9 424 140.6Q421 142.2 419.4 145.1Q417.7 148.1 417.7 152.1L415.4 140.1Q418 134.3 423.2 130.9Q428.4 127.4 435.4 127.4Q443.8 127.4 448.5 132.2Q453.1 136.9 453.1 144.6V181ZM488.3 182Q479.8 182 473.4 178.6Q467 175.1 463.4 168.8Q459.8 162.6 459.8 154.5Q459.8 146.4 463.4 140.3Q467 134.3 473.4 130.9Q479.8 127.4 488.3 127.4Q496.9 127.4 503.3 130.9Q509.8 134.3 513.3 140.3Q516.9 146.4 516.9 154.5Q516.9 162.6 513.3 168.8Q509.7 175.1 503.3 178.6Q496.8 182 488.3 182ZM488.3 170.7Q492.2 170.7 495.3 168.8Q498.4 166.8 500.2 163.1Q502.1 159.5 502.1 154.4Q502.1 147 498.1 142.9Q494.2 138.7 488.3 138.7Q482.5 138.7 478.5 142.9Q474.6 147.1 474.6 154.4Q474.6 159.5 476.4 163.1Q478.2 166.8 481.3 168.8Q484.4 170.7 488.3 170.7ZM544.8 182Q533.6 182 527 177.4Q520.4 172.8 519.7 164.7H532.5Q533.1 168.4 536.2 170.4Q539.4 172.3 544.9 172.3Q549.8 172.3 552.2 170.8Q554.5 169.3 554.5 166.5Q554.5 164.5 553.2 163.2Q551.8 162 548.1 161.2L539.6 159.3Q530.6 157.4 526.3 153.4Q522.1 149.5 522.1 143.4Q522.1 135.9 527.8 131.7Q533.5 127.4 543.7 127.4Q553.8 127.4 559.9 131.6Q565.9 135.8 566.5 143.2H553.7Q553.2 140.2 550.7 138.7Q548.1 137.2 543.4 137.2Q539.1 137.2 537 138.5Q534.9 139.8 534.9 142.2Q534.9 144.1 536.6 145.4Q538.3 146.6 542.2 147.5L551.5 149.5Q559.3 151.2 563.3 155.6Q567.4 160 567.4 166Q567.4 173.6 561.5 177.8Q555.6 182 544.8 182Z"/>
+  </g>
+  <rect x=".5" y=".5" width="1119" height="305" rx="23.5" fill="none" stroke="url(#edge)"/>
+</svg>
