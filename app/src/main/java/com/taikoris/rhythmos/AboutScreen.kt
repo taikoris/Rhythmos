@@ -16,7 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Article
+import androidx.compose.material.icons.automirrored.outlined.Article
 import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Groups
@@ -88,7 +88,7 @@ internal fun AboutScreen(version: String, close: () -> Unit, showThirdParty: () 
             SettingsLink(Icons.Outlined.BugReport, "Report an issue", external = true) { openLink("$PROJECT_URL/issues") }
         }
         SettingsSection("Acknowledgments") {
-            SettingsLink(Icons.Outlined.Article, "Third-party credits", "Libraries, services, and design references", open = showThirdParty)
+            SettingsLink(Icons.AutoMirrored.Outlined.Article, "Third-party credits", "Libraries, services, and design references", open = showThirdParty)
         }
     }
 }
@@ -96,17 +96,24 @@ internal fun AboutScreen(version: String, close: () -> Unit, showThirdParty: () 
 @Composable
 internal fun ThirdPartyCreditsScreen(close: () -> Unit, modifier: Modifier) {
     val openLink = aboutLinkOpener()
-    var fontLicenseOpen by rememberSaveable { mutableStateOf(false) }
+    var license by rememberSaveable { mutableStateOf<ThirdPartyLicense?>(null) }
     SettingsLayout("Third-party credits", modifier, close, backLabel = "Back to About") {
         SettingsSection("Libraries and assets") {
             CreditLinks(libraryCredits, openLink)
-            SettingsDivider()
-            SettingsLink(Icons.Outlined.Article, "Instrument Sans license", "SIL Open Font License 1.1") { fontLicenseOpen = true }
+            for (notice in ThirdPartyLicense.entries) {
+                SettingsDivider()
+                SettingsLink(Icons.AutoMirrored.Outlined.Article, notice.title, notice.type) { license = notice }
+            }
         }
         SettingsSection("Services") { CreditLinks(serviceCredits, openLink) }
         SettingsSection("Inspiration") { CreditLinks(inspirationCredits, openLink) }
     }
-    if (fontLicenseOpen) FontLicenseDialog { fontLicenseOpen = false }
+    license?.let { LicenseDialog(it) { license = null } }
+}
+
+private enum class ThirdPartyLicense(val title: String, val type: String, val fileName: String) {
+    InstrumentSans("Instrument Sans license", "SIL Open Font License 1.1", "Instrument-Sans-OFL.txt"),
+    ShazamIO("ShazamIO license", "MIT License", "ShazamIO-MIT.txt"),
 }
 
 private data class CreditLink(val name: String, val contribution: String, val url: String)
@@ -118,18 +125,19 @@ private val libraryCredits = listOf(
     CreditLink("Coil", "Artwork loading", "https://coil-kt.github.io/coil/"),
     CreditLink("OkHttp", "Network requests", "https://square.github.io/okhttp/"),
     CreditLink("Instrument Sans", "Typeface by the Instrument Sans Project Authors", "https://github.com/Instrument/instrument-sans"),
+    CreditLink("ShazamIO and shazamio-core", "Audio fingerprint format and recognition client reference", "https://github.com/shazamio/ShazamIO"),
 )
 
 private val serviceCredits = listOf(
     CreditLink("YouTube Music", "Catalog and media", "https://music.youtube.com/"),
     CreditLink("LRCLIB", "Song lyrics", "https://lrclib.net/"),
+    CreditLink("Shazam", "Default song recognition provider", "https://www.shazam.com/"),
     CreditLink("AudD", "Song recognition", "https://audd.io/"),
 )
 
 private val inspirationCredits = listOf(
     CreditLink("ytm-rs", "Native music player reference", "https://github.com/grapedjuice/ytm-rs"),
     CreditLink("Brave Shields", "Content filtering reference", "https://brave.com/shields/"),
-    CreditLink("Shazam", "Music identification reference", "https://www.shazam.com/"),
 )
 
 @Composable
@@ -141,20 +149,20 @@ private fun CreditLinks(credits: List<CreditLink>, open: (String) -> Unit) {
 }
 
 @Composable
-private fun FontLicenseDialog(close: () -> Unit) {
+private fun LicenseDialog(license: ThirdPartyLicense, close: () -> Unit) {
     val assets = LocalContext.current.assets
-    val text by produceState<String?>(null, assets) {
+    val text by produceState<String?>(null, assets, license) {
         value = withContext(Dispatchers.IO) {
             try {
-                assets.open("Instrument-Sans-OFL.txt").bufferedReader().use { it.readText() }
+                assets.open(license.fileName).bufferedReader().use { it.readText() }
             } catch (_: IOException) {
-                "The license text couldn't be opened. You can find it in the Instrument Sans repository."
+                "The license text couldn't be opened."
             }
         }
     }
     AlertDialog(
         onDismissRequest = close,
-        title = { Text("Instrument Sans license") },
+        title = { Text(license.title) },
         text = {
             SelectionContainer {
                 Text(text ?: "Loading license…", Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState()))

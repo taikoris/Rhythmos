@@ -23,6 +23,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.security.KeyStore
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -66,13 +67,20 @@ internal data class SongMatch(
             val title = json.optString("title").trim()
             val artist = json.optString("artist").trim()
             if (title.isEmpty() || artist.isEmpty()) return null
-            val url = (json.optString("link").ifBlank { json.optString("song_link") }).toHttpUrlOrNull()
-                ?.takeIf { it.isHttps && it.host in setOf("song.link", "audd.io", "odesli.co") }
-            return SongMatch(title, artist, json.optString("album").trim(), url?.toString(),
+            val url = songLink(json.optString("link").ifBlank { json.optString("song_link") })
+            return SongMatch(title, artist, json.optString("album").trim(), url,
                 json.optLong("seenAt", System.currentTimeMillis()), json.optBoolean("starred"))
         }
+
+        fun songLink(value: String): String? = value.toHttpUrlOrNull()
+            ?.takeIf { it.isHttps && it.host in linkHosts }
+            ?.toString()
+
+        private val linkHosts = setOf("song.link", "audd.io", "odesli.co", "www.shazam.com", "shazam.com")
     }
 }
+
+internal enum class RecognitionProvider { Shazam, AudD }
 
 internal class RecognitionProblem(message: String) : Exception(message)
 
@@ -80,12 +88,40 @@ internal class SongRecognitionClient(
     private val http: OkHttpClient = OkHttpClient.Builder().followRedirects(false)
         .callTimeout(20, TimeUnit.SECONDS).build(),
 ) {
-    suspend fun identify(sample: ByteArray, token: String): SongMatch? {
+    suspend fun identify(sample: ByteArray, provider: RecognitionProvider, token: String?) = when (provider) {
+        RecognitionProvider.Shazam -> shazam(sample)
+        RecognitionProvider.AudD -> audd(sample, requireNotNull(token))
+    }
+
+    private suspend fun shazam(sample: ByteArray): SongMatch? {
+        val signature = withContext(Dispatchers.Default) { shazamFingerprint(sample) } ?: return null
+        val body = JSONObject()
+            .put("timezone", "UTC")
+            .put("timestamp", System.currentTimeMillis())
+            .put("signature", JSONObject().put("uri", signature.uri).put("samplems", signature.durationMs))
+            .put("context", JSONObject())
+            .put("geolocation", JSONObject())
+        val id = UUID.randomUUID()
+        val requestId = UUID.randomUUID()
+        val request = Request.Builder()
+            .url("https://amp.shazam.com/discovery/v5/en/US/android/-/tag/$id/$requestId?sync=true&shazamapiversion=v3")
+            .header("User-Agent", "Rhythmos/2.2 (Android)")
+            .header("Accept", "application/json")
+            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .build()
+        return execute(request, ::parseShazam)
+    }
+
+    private suspend fun audd(sample: ByteArray, token: String): SongMatch? {
         val body = MultipartBody.Builder().setType(MultipartBody.FORM)
             .addFormDataPart("api_token", token)
             .addFormDataPart("file", "clip.wav", sample.toRequestBody("audio/wav".toMediaType()))
             .build()
         val request = Request.Builder().url("https://api.audd.io/").post(body).build()
+        return execute(request, ::parseAudD)
+    }
+
+    private suspend fun execute(request: Request, parse: (Response) -> SongMatch?): SongMatch? {
         return suspendCancellableCoroutine { continuation ->
             val call = http.newCall(request)
             continuation.invokeOnCancellation { call.cancel() }
@@ -95,28 +131,51 @@ internal class SongRecognitionClient(
                 }
 
                 override fun onResponse(call: Call, response: Response) {
-                    continuation.resumeWith(runCatching { response.use(::parse) })
+                    continuation.resumeWith(runCatching { response.use(parse) })
                 }
             })
         }
     }
 
-    private fun parse(response: Response): SongMatch? {
+    private fun parseShazam(response: Response): SongMatch? {
+        if (response.code in 400..499 && response.code !in setOf(408, 429)) {
+            throw RecognitionProblem("Shazam is unavailable. Try again later or choose AudD.")
+        }
+        val json = readJson(response)
+        val matches = json.optJSONArray("matches") ?: throw IOException("Shazam returned an unreadable response.")
+        if (matches.length() == 0) return null
+        val track = json.optJSONObject("track") ?: throw IOException("Shazam returned no track details.")
+        val title = track.optString("title").trim()
+        val artist = track.optString("subtitle").trim()
+        if (title.isEmpty() || artist.isEmpty()) throw IOException("Shazam returned incomplete track details.")
+        val album = track.optJSONArray("sections").objects().firstOrNull { it.optString("type") == "SONG" }
+            ?.optJSONArray("metadata").objects().firstOrNull { it.optString("title").equals("album", ignoreCase = true) }
+            ?.optString("text").orEmpty().trim()
+        val link = SongMatch.songLink(track.optString("url"))
+            ?: SongMatch.songLink(track.optJSONObject("share")?.optString("href").orEmpty())
+        return SongMatch(title, artist, album, link)
+    }
+
+    private fun parseAudD(response: Response): SongMatch? {
         if (response.code in 400..499 && response.code != 408) {
             throw RecognitionProblem("AudD rejected the request. Check your token and usage limit.")
         }
-        if (!response.isSuccessful) throw IOException("Recognition service is unavailable.")
-        val source = response.body?.source() ?: throw IOException("Recognition returned an empty response.")
-        if (source.request(256 * 1024L + 1)) throw IOException("Recognition response was too large.")
-        val json = try {
-            JSONObject(source.readUtf8())
-        } catch (_: JSONException) {
-            throw IOException("Recognition service returned an unreadable response.")
-        }
+        val json = readJson(response)
         if (json.optString("status") != "success") {
             throw RecognitionProblem("AudD couldn't match the clip. Check your token and usage limit.")
         }
         return json.optJSONObject("result")?.let(SongMatch::fromJson)
+    }
+
+    private fun readJson(response: Response): JSONObject {
+        if (!response.isSuccessful) throw IOException("Recognition service is unavailable.")
+        val source = response.body?.source() ?: throw IOException("Recognition returned an empty response.")
+        if (source.request(256 * 1024L + 1)) throw IOException("Recognition response was too large.")
+        return try {
+            JSONObject(source.readUtf8())
+        } catch (_: JSONException) {
+            throw IOException("Recognition service returned an unreadable response.")
+        }
     }
 }
 
@@ -124,6 +183,14 @@ private class RecognitionStore(context: Context) {
     private val preferences = context.getSharedPreferences("recognition", Context.MODE_PRIVATE)
     private val pending = AtomicFile(File(context.filesDir, "recognition-pending.wav"))
     val hasPending get() = pending.baseFile.isFile
+
+    fun readProvider(): RecognitionProvider = RecognitionProvider.entries.firstOrNull {
+        it.name == preferences.getString("provider", null)
+    } ?: RecognitionProvider.Shazam
+
+    fun saveProvider(provider: RecognitionProvider) {
+        preferences.edit().putString("provider", provider.name).apply()
+    }
 
     fun readHistory(): List<SongMatch> = runCatching {
         JSONArray(preferences.getString("history", "[]")).objects().mapNotNull(SongMatch::fromJson).toList()
@@ -187,9 +254,10 @@ internal class SongRecognition(private val context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var capture: Job? = null
     private var foregroundService = false
-    private var token = store.readToken()
-    var configured by mutableStateOf(token != null)
+    private var token by mutableStateOf(store.readToken())
+    var provider by mutableStateOf(store.readProvider())
         private set
+    val configured get() = provider == RecognitionProvider.Shazam || token != null
     var pending by mutableStateOf(store.hasPending)
         private set
     var history by mutableStateOf(store.readHistory())
@@ -199,14 +267,20 @@ internal class SongRecognition(private val context: Context) {
     var status by mutableStateOf<String?>(null)
         private set
 
+    fun selectProvider(value: RecognitionProvider) {
+        if (phase != null || provider == value) return
+        store.saveProvider(value)
+        provider = value
+        status = null
+    }
+
     fun saveToken(value: String) {
         if (phase != null) return
         val key = value.trim()
         try {
             store.saveToken(key)
             token = key.ifBlank { null }
-            configured = token != null
-            status = if (configured) "Token saved. Tap Listen to identify a song." else "AudD token removed."
+            status = if (token != null) "Token saved. Tap Listen to identify a song." else "AudD token removed."
         } catch (_: Exception) {
             status = "Couldn't store the token. Try again."
         }
@@ -221,8 +295,9 @@ internal class SongRecognition(private val context: Context) {
         automatic: Boolean = false, retry: Boolean = false,
         projection: MediaProjection? = null, inService: Boolean = false,
     ): Job? {
-        val key = token ?: return null
-        if (phase != null) return null
+        if (!configured || phase != null) return null
+        val selected = provider
+        val key = token
         foregroundService = inService
         status = null
         return scope.launch {
@@ -247,13 +322,13 @@ internal class SongRecognition(private val context: Context) {
                     }
                     phase = "Matching song…"
                     val result = try {
-                        service.identify(bytes, key)
+                        service.identify(bytes, selected, key)
                     } catch (_: IOException) {
                         if (!retry) {
                             withContext(Dispatchers.IO) { store.savePending(bytes) }
                             pending = true
                         }
-                        status = "Clip saved for later. Retry when your connection is ready."
+                        status = "Clip saved for later. Retry when ${selected.name} is reachable."
                         break
                     }
                     if (retry) discardPending()
@@ -299,7 +374,7 @@ private suspend fun recordSample(context: Context, projection: MediaProjection?)
     if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
         throw RecognitionProblem("Allow microphone access to identify music.")
     }
-    val rate = 16_000
+    val rate = RECOGNITION_SAMPLE_RATE
     val samples = rate * 10
     val size = samples * 2
     val minimum = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
@@ -316,8 +391,9 @@ private suspend fun recordSample(context: Context, projection: MediaProjection?)
         builder.setAudioSource(MediaRecorder.AudioSource.MIC)
     }
     val audio = builder.build()
-    val bytes = ByteArray(44 + size)
-    val wave = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).apply { position(44) }.asShortBuffer()
+    val bytes = ByteArray(RECOGNITION_WAV_HEADER_SIZE + size)
+    val wave = ByteBuffer.wrap(bytes, RECOGNITION_WAV_HEADER_SIZE, size)
+        .order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
     val buffer = ShortArray(1024)
     var audible = false
     try {

@@ -24,9 +24,9 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 
 ## Identify music
 
-Open **Identify** and add an AudD API token. Tap **Listen** to identify nearby music, or enable **Auto Identify** to keep listening in the background. Tap **Stop** in the app or the ongoing notification. **Identify device audio** works on Android 10 and newer with Android's permission and a source app that allows audio capture. The launcher shortcut, home-screen widget, and Quick Settings tile open Identify.
+Open **Identify** and tap **Listen** to identify nearby music with Shazam. **Auto Identify** continues listening in the background until you tap **Stop** in the app or notification. **Identify device audio** works on Android 10 and newer with Android's permission and a source app that allows audio capture. The launcher shortcut, home-screen widget, and Quick Settings tile open Identify.
 
-Rhythmos sends a 10-second clip to AudD when identifying a song. If a connection fails, the latest clip can be retried or deleted from Identify. Matching history stays on the device. Star, share, or search for a match in Rhythmos. [AudD](https://audd.io/)
+Shazam is the default provider and requires no user API key. Rhythmos generates an audio fingerprint on your device and sends that fingerprint through an unofficial Shazam interface. You can select AudD and add your own API token to send 10-second clips to AudD. If a connection fails, the latest clip can be retried or deleted from Identify. Matching history stays on the device. Star, share, or search for a match in Rhythmos. [Shazam](https://www.shazam.com/) · [AudD](https://audd.io/)
 
 ## Build
 

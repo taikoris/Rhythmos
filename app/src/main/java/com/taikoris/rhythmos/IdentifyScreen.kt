@@ -36,6 +36,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -125,6 +128,20 @@ internal fun IdentifyScreen(model: SongRecognition, search: (SongMatch) -> Unit,
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                    RecognitionProvider.entries.forEachIndexed { index, provider ->
+                        SegmentedButton(
+                            selected = model.provider == provider,
+                            onClick = { model.selectProvider(provider) },
+                            enabled = phase == null,
+                            shape = SegmentedButtonDefaults.itemShape(index, RecognitionProvider.entries.size),
+                        ) { Text(provider.name) }
+                    }
+                }
+                if (model.provider == RecognitionProvider.Shazam) {
+                    Text("No API key needed. Shazam receives an audio fingerprint.", color = Secondary,
+                        style = MaterialTheme.typography.bodyMedium)
+                }
                 if (!model.configured) {
                     Text("Set up AudD to identify songs", style = MaterialTheme.typography.titleLarge)
                     Text("Tap Listen to send a short microphone clip to AudD for matching.", color = Secondary)
@@ -165,7 +182,9 @@ internal fun IdentifyScreen(model: SongRecognition, search: (SongMatch) -> Unit,
                                 Text("Identify device audio")
                             }
                         }
-                        TextButton(onClick = { settings = true }, enabled = phase == null) { Text("AudD settings") }
+                        if (model.provider == RecognitionProvider.AudD) {
+                            TextButton(onClick = { settings = true }, enabled = phase == null) { Text("AudD settings") }
+                        }
                     }
                 }
                 if (permissionDenied) Text("Allow microphone access to listen.", color = MaterialTheme.colorScheme.error)
