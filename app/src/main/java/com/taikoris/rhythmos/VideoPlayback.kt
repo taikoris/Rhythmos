@@ -9,6 +9,7 @@ import androidx.compose.runtime.setValue
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -55,6 +56,8 @@ internal class VideoPlayback(private val app: RhythmosApp, private val audio: Pl
             if (!isPlaying) player.pause()
             update()
         }
+
+        override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) = update()
     }
 
     init {
@@ -75,7 +78,7 @@ internal class VideoPlayback(private val app: RhythmosApp, private val audio: Pl
 
         val position = audio.currentPosition.coerceAtLeast(0)
         val buffered = audio.bufferedPosition
-        val remainingBuffer = (buffered - position).coerceAtLeast(0)
+        val remainingBuffer = (buffered - position).coerceAtLeast(0) / audio.playbackParameters.speed
         val fullyBuffered = audio.duration > 0 && buffered >= audio.duration - 250
         val needsAudioBuffer = audio.playWhenReady &&
             (audio.playbackState == Player.STATE_BUFFERING ||
@@ -141,7 +144,7 @@ internal class VideoPlayback(private val app: RhythmosApp, private val audio: Pl
         }
         // Start ahead so that buffering never forces us to chase the moving audio clock.
         val waitForAudio = drift > if (player.playWhenReady) 700 else 300
-        val speed = when {
+        val speed = audio.playbackParameters.speed * when {
             drift > 150 -> .95f
             drift < -150 -> 1.15f
             else -> 1f
@@ -188,7 +191,7 @@ internal class VideoPlayback(private val app: RhythmosApp, private val audio: Pl
     private fun targetPosition(position: Long): Long {
         if (!audio.isPlaying) return position
         val duration = audio.duration
-        val ahead = position + seekLead
+        val ahead = position + (seekLead * audio.playbackParameters.speed).toLong()
         return if (duration > position) minOf(ahead, duration - 1) else position
     }
 

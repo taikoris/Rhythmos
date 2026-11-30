@@ -40,6 +40,14 @@ internal fun MediaItem.queuePage(): QueuePage? = mediaMetadata.extras?.getString
 
 internal fun MediaItem.isAutoplay() = mediaMetadata.extras?.getBoolean(AUTOPLAY_EXTRA) == true
 
+internal fun MediaItem.withQueuePage(page: QueuePage?): MediaItem {
+    val extras = Bundle(mediaMetadata.extras ?: Bundle()).apply {
+        if (page == null) remove(QUEUE_PAGE_EXTRA)
+        else putString(QUEUE_PAGE_EXTRA, page.toJson().toString())
+    }
+    return buildUpon().setMediaMetadata(mediaMetadata.buildUpon().setExtras(extras).build()).build()
+}
+
 internal class QueueAutoplay(private val app: RhythmosApp, private val player: Player) : Player.Listener {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val handler = Handler(player.applicationLooper)
@@ -75,7 +83,8 @@ internal class QueueAutoplay(private val app: RhythmosApp, private val player: P
         ) return
         val ended = player.playbackState == Player.STATE_ENDED
         if (player.currentMediaItemIndex < player.mediaItemCount - 1) return
-        if (!ended && (player.duration <= 0 || player.duration - player.currentPosition > 35_000)) {
+        val timeRemaining = (player.duration - player.currentPosition) / player.playbackParameters.speed
+        if (!ended && (player.duration <= 0 || timeRemaining > 35_000)) {
             schedule(1_500)
             return
         }
@@ -158,17 +167,14 @@ internal class QueueAutoplay(private val app: RhythmosApp, private val player: P
         val last = player.getMediaItemAt(count - 1)
         for (index in count - 1 downTo 0) {
             val page = player.getMediaItemAt(index).queuePage()
-            if (page != null) return Tail(count, last.mediaId, index, page)
+            if (page != null) return Tail(count, Track.queueKey(last) ?: last.mediaId, index, page)
         }
-        return Tail(count, last.mediaId, -1, null)
+        return Tail(count, Track.queueKey(last) ?: last.mediaId, -1, null)
     }
 
     private fun clearPage(index: Int) {
         if (index < 0) return
-        val item = player.getMediaItemAt(index)
-        val extras = Bundle(item.mediaMetadata.extras ?: Bundle()).apply { remove(QUEUE_PAGE_EXTRA) }
-        val metadata = item.mediaMetadata.buildUpon().setExtras(extras).build()
-        player.replaceMediaItem(index, item.buildUpon().setMediaMetadata(metadata).build())
+        player.replaceMediaItem(index, player.getMediaItemAt(index).withQueuePage(null))
     }
 
     fun close() {

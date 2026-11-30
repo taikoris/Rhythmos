@@ -5,7 +5,11 @@ package com.taikoris.rhythmos
 import android.os.SystemClock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -20,8 +24,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -29,8 +37,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.DragHandle
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Headphones
@@ -49,11 +59,15 @@ import androidx.compose.material.icons.outlined.Shuffle
 import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconButtonDefaults
@@ -64,6 +78,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -78,6 +93,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -85,6 +101,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -93,9 +112,11 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.offline.Download
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @Composable
 internal fun MiniPlayer(
@@ -274,6 +295,7 @@ private fun PlayingControls(
     var duration by remember(track.id) { mutableLongStateOf(model.duration()) }
     var seeking by remember(track.id) { mutableStateOf(false) }
     var seekFraction by remember(track.id) { mutableFloatStateOf(0f) }
+    var speedOpen by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(track.id, playback.playing, playback.buffering, model.positionRevision) {
         do {
             position = model.position()
@@ -359,13 +381,52 @@ private fun PlayingControls(
             }
             IconButton(onClick = queue) { Icon(Icons.AutoMirrored.Outlined.QueueMusic, "Play queue", tint = Secondary) }
         }
-        TextButton(onClick = lyrics, modifier = Modifier.align(Alignment.CenterHorizontally).heightIn(min = 48.dp)) {
-            Icon(Icons.Outlined.Lyrics, contentDescription = null, modifier = Modifier.size(20.dp))
-            Spacer(Modifier.width(8.dp))
-            Text("Lyrics")
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+            TextButton(onClick = lyrics, modifier = Modifier.heightIn(min = 48.dp)) {
+                Icon(Icons.Outlined.Lyrics, contentDescription = null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Lyrics")
+            }
+            TextButton(onClick = { speedOpen = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Speed ${speedLabel(playback.speed)}")
+            }
+        }
+    }
+    if (speedOpen) {
+        PlaybackSpeedDialog(playback.speed, { speedOpen = false }) {
+            model.setPlaybackSpeed(it)
+            speedOpen = false
         }
     }
 }
+
+@Composable
+private fun PlaybackSpeedDialog(current: Float, close: () -> Unit, select: (Float) -> Unit) {
+    AlertDialog(
+        onDismissRequest = close,
+        title = { Text("Playback speed") },
+        text = {
+            Column(Modifier.selectableGroup().verticalScroll(rememberScrollState())) {
+                for (speed in PLAYBACK_SPEEDS) {
+                    val selected = speed == current
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            .selectable(selected, role = Role.RadioButton, onClick = { select(speed) })
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(selected, onClick = null)
+                        Text(if (speed == 1f) "1× (Normal)" else speedLabel(speed), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = close) { Text("Done") } },
+    )
+}
+
+private fun speedLabel(speed: Float) = "${speed.toString().removeSuffix(".0")}×"
 
 private fun playbackIcon(state: Playback) = when {
     state.error != null -> Icons.Outlined.Refresh
@@ -487,37 +548,193 @@ internal fun QueueSheet(
     playback: Playback,
     close: () -> Unit,
     shuffle: () -> Unit,
-    remove: (Int, String) -> Unit,
-    select: (Int) -> Unit,
+    remove: (String) -> Unit,
+    clearPlayed: () -> Unit,
+    move: (String, String) -> Unit,
+    save: () -> Unit,
+    select: (String) -> Unit,
 ) {
-    ModalBottomSheet(onDismissRequest = close, containerColor = Surface) {
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 440.dp)) {
-            item {
-                Text("Play queue", Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp),
-                    style = MaterialTheme.typography.headlineSmall)
+    val list = rememberLazyListState()
+    val entries by rememberUpdatedState(playback.queue)
+    val moveItem by rememberUpdatedState(move)
+    val drag = remember(list) { QueueDrag(list, { entries }) { key, target -> moveItem(key, target) } }
+    val edge = with(LocalDensity.current) { 56.dp.toPx() }
+    LaunchedEffect(playback.queue, playback.queueIndex) { drag.cancel() }
+    LaunchedEffect(drag.key) {
+        while (drag.key != null) {
+            val remaining = list.layoutInfo.viewportSize.height - drag.center
+            val step = when {
+                drag.center < edge -> (drag.center - edge) * .2f
+                remaining < edge -> (edge - remaining) * .2f
+                else -> 0f
+            }.coerceIn(-24f, 24f)
+            if (step != 0f && list.scrollBy(step) != 0f) drag.advance(0f)
+            delay(16)
+        }
+    }
+    ModalBottomSheet(
+        onDismissRequest = close, containerColor = Surface, sheetGesturesEnabled = false,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), dragHandle = null,
+    ) {
+        LaunchedEffect(Unit) {
+            val current = playback.queue.indexOfFirst { it.index == playback.queueIndex }
+            if (current > 3) list.scrollToItem(current - 2)
+        }
+        Column(Modifier.fillMaxWidth().heightIn(max = 560.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Play queue", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close queue") }
             }
-            if (playback.queue.size - playback.queueIndex > 2) {
-                item { SheetAction(Icons.Outlined.Shuffle, "Shuffle upcoming songs", shuffle) }
+            FlowRow(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (playback.queue.count { it.index > playback.queueIndex } > 1) {
+                    TextButton(onClick = shuffle) { Text("Shuffle upcoming") }
+                }
+                if (playback.queueIndex > 0) {
+                    TextButton(onClick = clearPlayed) { Text("Clear played") }
+                }
+                if (playback.queue.isNotEmpty()) {
+                    TextButton(onClick = save) { Text("Save as playlist") }
+                }
             }
-            itemsIndexed(playback.queue, key = { index, track -> "$index-${track.id}" }) { index, track ->
-                ListItem(
-                    headlineContent = { Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
-                    supportingContent = { Text(if (index == playback.queueIndex) "Now playing" else track.artist) },
-                    leadingContent = { Artwork(track, Modifier.size(45.dp).clip(RoundedCornerShape(7.dp))) },
-                    trailingContent = if (index > playback.queueIndex) {
-                        {
-                            IconButton(onClick = { remove(index, track.id) }) {
-                                Icon(Icons.Outlined.DeleteOutline, "Remove ${track.title} from queue")
-                            }
+            HorizontalDivider(color = Outline.copy(alpha = .28f))
+            LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false), state = list, overscrollEffect = null) {
+                items(drag.preview ?: playback.queue, key = QueueEntry::key) { item ->
+                    val track = item.track
+                    val current = item.index == playback.queueIndex
+                    val lifted = drag.key == item.key
+                    val holdToMove = if (current) Modifier else Modifier.pointerInput(item.key) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { drag.start(item.key) }, onDragEnd = drag::drop, onDragCancel = drag::cancel,
+                        ) { change, delta ->
+                            change.consume()
+                            drag.advance(delta.y)
                         }
-                    } else null,
-                    modifier = Modifier.clickable(onClickLabel = "Play", role = Role.Button, onClick = { select(index) }),
-                    colors = ListItemDefaults.colors(
-                        containerColor = if (index == playback.queueIndex) Raised else Color.Transparent,
-                    ),
-                )
+                    }
+                    ListItem(
+                        headlineContent = { Text(track.title, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+                        supportingContent = {
+                            val description = when {
+                                current -> "Now playing"
+                                item.index < playback.queueIndex -> "Played · ${track.artist}"
+                                else -> track.artist
+                            }
+                            Text(description, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        },
+                        leadingContent = { Artwork(track, Modifier.size(45.dp).clip(RoundedCornerShape(7.dp))) },
+                        trailingContent = if (!current) {
+                            {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    QueueMoveHandle(item, playback.queue, drag, move)
+                                    IconButton(onClick = { remove(item.key) }) {
+                                        Icon(Icons.Outlined.DeleteOutline, "Remove ${track.title} from queue")
+                                    }
+                                }
+                            }
+                        } else null,
+                        modifier = (if (lifted) Modifier.zIndex(1f).graphicsLayer { translationY = drag.translation(item.key) }
+                            else Modifier.animateItem()).then(holdToMove)
+                            .clickable(onClickLabel = "Play", role = Role.Button, onClick = { select(item.key) }),
+                        colors = ListItemDefaults.colors(containerColor = if (current || lifted) Raised else Surface),
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun QueueMoveHandle(item: QueueEntry, entries: List<QueueEntry>, drag: QueueDrag, move: (String, String) -> Unit) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = { open = true },
+            modifier = Modifier.pointerInput(item.key) {
+                detectVerticalDragGestures(
+                    onDragStart = { drag.start(item.key) }, onDragEnd = drag::drop, onDragCancel = drag::cancel,
+                ) { change, delta ->
+                    change.consume()
+                    drag.advance(delta)
+                }
+            },
+        ) {
+            Icon(Icons.Outlined.DragHandle, "Reorder ${item.track.title}")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val index = entries.indexOfFirst { it.key == item.key }
+            entries.getOrNull(index - 1)?.let { previous ->
+                DropdownMenuItem(text = { Text("Move up") }, onClick = {
+                    move(item.key, previous.key)
+                    open = false
+                })
+            }
+            entries.getOrNull(index + 1)?.let { next ->
+                DropdownMenuItem(text = { Text("Move down") }, onClick = {
+                    move(item.key, next.key)
+                    open = false
+                })
+            }
+        }
+    }
+}
+
+private class QueueDrag(
+    private val list: LazyListState,
+    private val entries: () -> List<QueueEntry>,
+    private val move: (String, String) -> Unit,
+) {
+    var key by mutableStateOf<String?>(null)
+        private set
+    var center by mutableFloatStateOf(0f)
+        private set
+    var preview by mutableStateOf<List<QueueEntry>?>(null)
+        private set
+    private var lastTarget: String? = null
+
+    fun start(id: String) {
+        val position = rowCenter(id) ?: return
+        if (key != null) return
+        center = position
+        key = id
+        preview = entries()
+        lastTarget = null
+    }
+
+    fun advance(delta: Float) {
+        val id = key ?: return
+        center += delta
+        val layout = list.layoutInfo
+        val target = layout.visibleItemsInfo
+            .minByOrNull { abs(it.offset - layout.viewportStartOffset + it.size / 2f - center) }
+            ?.key as? String ?: return
+        val order = preview ?: return
+        if (target != id && target != lastTarget) {
+            val from = order.indexOfFirst { it.key == id }
+            val to = order.indexOfFirst { it.key == target }
+            if (from >= 0 && to >= 0) preview = order.toMutableList().apply { add(to, removeAt(from)) }
+        }
+        lastTarget = target
+    }
+
+    fun translation(id: String) = rowCenter(id)?.let { center - it } ?: 0f
+
+    private fun rowCenter(id: String): Float? {
+        val layout = list.layoutInfo
+        val row = layout.visibleItemsInfo.firstOrNull { it.key == id } ?: return null
+        return row.offset - layout.viewportStartOffset + row.size / 2f
+    }
+
+    fun drop() {
+        val id = key ?: return
+        val index = preview?.indexOfFirst { it.key == id } ?: -1
+        val destination = entries().getOrNull(index)?.key
+        cancel()
+        if (destination != null && destination != id) move(id, destination)
+    }
+
+    fun cancel() {
+        key = null
+        preview = null
     }
 }
 

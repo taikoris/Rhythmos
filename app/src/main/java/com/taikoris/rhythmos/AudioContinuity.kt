@@ -12,10 +12,11 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 
-internal class AudioContinuity(private val app: RhythmosApp, private val player: Player) : Player.Listener {
+internal class AudioContinuity(private val app: RhythmosApp, private val player: ExoPlayer) : Player.Listener {
     private val handler = Handler(player.applicationLooper)
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
     private var closed = false
@@ -63,10 +64,9 @@ internal class AudioContinuity(private val app: RhythmosApp, private val player:
         }
         val state = player.playbackState
         val track = currentTrack
-        if (item == null || track?.youtubeVideoId == null ||
-            !player.playWhenReady || state !in Player.STATE_BUFFERING..Player.STATE_READY
-        ) {
+        if (item == null || track == null || !player.playWhenReady || state !in Player.STATE_BUFFERING..Player.STATE_READY) {
             app.setAudioPriority(false)
+            configurePreload(false)
             bufferingSince = 0L
             return
         }
@@ -74,13 +74,20 @@ internal class AudioContinuity(private val app: RhythmosApp, private val player:
         val position = player.currentPosition.coerceAtLeast(0)
         val buffered = player.bufferedPosition
         val fullyBuffered = player.duration > 0 && buffered >= player.duration - 250
-        val needsBuffer = state == Player.STATE_BUFFERING || (!fullyBuffered && buffered - position < 6_000)
+        val remainingBuffer = (buffered - position).coerceAtLeast(0) / player.playbackParameters.speed
+        val streaming = track.youtubeVideoId != null
+        val needsBuffer = streaming &&
+            (state == Player.STATE_BUFFERING || (!fullyBuffered && remainingBuffer < 12_000))
         app.setAudioPriority(needsBuffer)
-        if (state == Player.STATE_BUFFERING) {
+        val hasNext = player.nextMediaItemIndex in 0 until player.mediaItemCount &&
+            player.nextMediaItemIndex != player.currentMediaItemIndex
+        configurePreload(state == Player.STATE_READY && player.isPlaying && hasNext &&
+            (!streaming || fullyBuffered || remainingBuffer >= 20_000) && app.streamingSettings.canPreloadAudio())
+        if (streaming && state == Player.STATE_BUFFERING) {
             val now = SystemClock.elapsedRealtime()
             if (bufferingSince == 0L) bufferingSince = now
             val patience = if (position > 500) 2_500 else 4_500
-            if (now - bufferingSince >= patience && connectivity?.activeNetwork != null &&
+            if (app.streamingSettings.allowsLowerAudio && now - bufferingSince >= patience && connectivity?.activeNetwork != null &&
                 !item.isLowAudio() && app.catalog.hasLowerAudio(track.id)
             ) {
                 app.streamingSettings.rememberSlowAudio()
@@ -95,6 +102,13 @@ internal class AudioContinuity(private val app: RhythmosApp, private val player:
         }
         handler.removeCallbacks(review)
         handler.postDelayed(review, 750L)
+    }
+
+    private fun configurePreload(enabled: Boolean) {
+        val configuration = if (enabled) NEXT_TRACK_PRELOAD else ExoPlayer.PreloadConfiguration.DEFAULT
+        if (player.preloadConfiguration.targetPreloadDurationUs != configuration.targetPreloadDurationUs) {
+            player.preloadConfiguration = configuration
+        }
     }
 
     private fun updateUpcomingQuality() {
@@ -118,6 +132,10 @@ internal class AudioContinuity(private val app: RhythmosApp, private val player:
         handler.removeCallbacksAndMessages(null)
         player.removeListener(this)
         app.setAudioPriority(false)
+    }
+
+    private companion object {
+        val NEXT_TRACK_PRELOAD = ExoPlayer.PreloadConfiguration(5_000_000L)
     }
 }
 

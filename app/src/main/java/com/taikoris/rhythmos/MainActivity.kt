@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
@@ -46,6 +47,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -53,6 +55,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
@@ -138,6 +141,7 @@ private fun RhythmosTheme(content: @Composable () -> Unit) {
 private enum class Page(val label: String, val icon: ImageVector) {
     Discover("Discover", Icons.Outlined.Explore),
     Search("Search", Icons.Outlined.Search),
+    Identify("Identify", Icons.Outlined.GraphicEq),
     Library("Library", Icons.Outlined.LibraryMusic),
     Settings("Settings", Icons.Outlined.Settings),
 }
@@ -154,11 +158,13 @@ private fun MusicApp(model: MusicViewModel) {
     var actions by remember { mutableStateOf<Track?>(null) }
     var addingToPlaylist by remember { mutableStateOf<Track?>(null) }
     var queueOpen by rememberSaveable { mutableStateOf(false) }
+    var saveQueueOpen by rememberSaveable { mutableStateOf(false) }
     var lyricsOpen by rememberSaveable { mutableStateOf(false) }
     var timerOpen by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable { mutableStateOf(SettingsPage.Main) }
     var settingsOrigin by rememberSaveable { mutableStateOf(Page.Discover) }
     var returnToPlayer by rememberSaveable { mutableStateOf(false) }
+    val settingsState = rememberSaveableStateHolder()
     val snackbar = remember { SnackbarHostState() }
     val activity = androidx.compose.ui.platform.LocalContext.current
     val importFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
@@ -242,6 +248,15 @@ private fun MusicApp(model: MusicViewModel) {
             model.handledAppUpdatesRequest()
         }
     }
+    val identifyRequest = model.identifyRequested
+    LaunchedEffect(identifyRequest) {
+        if (identifyRequest) {
+            model.playerOpen = false
+            model.closeGroup()
+            page = Page.Identify
+            model.handledIdentifyRequest()
+        }
+    }
     val activeDownloads = model.offline.any { it.state == Download.STATE_DOWNLOADING || it.state == Download.STATE_QUEUED }
     LaunchedEffect(activeDownloads) {
         while (activeDownloads) {
@@ -251,12 +266,21 @@ private fun MusicApp(model: MusicViewModel) {
     }
     val nowPlaying = model.playback.track
     val fullscreen = model.playerOpen && nowPlaying != null
+    LaunchedEffect(fullscreen) {
+        if (!fullscreen) {
+            queueOpen = false
+            saveQueueOpen = false
+            lyricsOpen = false
+            timerOpen = false
+        }
+    }
     val keyboardVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
     val catalogGroup = model.catalogGroup
     val viewingPlaylist = page == Page.Library && collection == Collection.Playlists && playlistId != null
     BackHandler(fullscreen || catalogGroup != null || page != Page.Discover) {
         when {
             fullscreen -> model.playerOpen = false
+            page == Page.Settings && settingsPage == SettingsPage.ThirdPartyCredits -> settingsPage = SettingsPage.About
             page == Page.Settings && settingsPage != SettingsPage.Main -> settingsPage = SettingsPage.Main
             page == Page.Settings -> {
                 page = settingsOrigin
@@ -325,6 +349,10 @@ private fun MusicApp(model: MusicViewModel) {
                     { page = Page.Search }, content,
                 )
                 Page.Search -> SearchScreen(model, { actions = it }, content)
+                Page.Identify -> IdentifyScreen((LocalContext.current.applicationContext as RhythmosApp).recognition, { match ->
+                    model.search("${match.title} ${match.artist}", immediate = true, filter = SearchFilter.Songs)
+                    page = Page.Search
+                }, content)
                 Page.Library -> LibraryScreen(
                     model, collection, { collection = it; playlistId = null },
                     playlistId, { playlistId = it }, model::play, { actions = it },
@@ -333,14 +361,18 @@ private fun MusicApp(model: MusicViewModel) {
                     ::savePlaylist, { openSettings() },
                     content,
                 )
-                Page.Settings -> when (settingsPage) {
-                    SettingsPage.Main -> SettingsScreen(model, { settingsPage = it }, content)
-                    SettingsPage.Updates -> AppUpdatesScreen(
-                        model.appUpdates, ::requestNotifications, { settingsPage = SettingsPage.Main }, content,
-                    )
-                    SettingsPage.About -> AboutScreen(
-                        model.appUpdates.installedVersion, { settingsPage = SettingsPage.Main }, content,
-                    )
+                Page.Settings -> settingsState.SaveableStateProvider(settingsPage.name) {
+                    when (settingsPage) {
+                        SettingsPage.Main -> SettingsScreen(model, { settingsPage = it }, content)
+                        SettingsPage.Updates -> AppUpdatesScreen(
+                            model.appUpdates, ::requestNotifications, { settingsPage = SettingsPage.Main }, content,
+                        )
+                        SettingsPage.About -> AboutScreen(
+                            model.appUpdates.installedVersion, { settingsPage = SettingsPage.Main },
+                            { settingsPage = SettingsPage.ThirdPartyCredits }, content,
+                        )
+                        SettingsPage.ThirdPartyCredits -> ThirdPartyCreditsScreen({ settingsPage = SettingsPage.About }, content)
+                    }
                 }
             }
         }
@@ -372,16 +404,34 @@ private fun MusicApp(model: MusicViewModel) {
         )
     }
     addingToPlaylist?.let { AddToPlaylistSheet(it, model) { addingToPlaylist = null } }
-    if (queueOpen) {
-        QueueSheet(model.playback, { queueOpen = false }, model::shuffleUpcoming, model::removeFromQueue) {
-            model.jumpTo(it)
-            queueOpen = false
+    if (fullscreen && queueOpen) {
+        QueueSheet(
+            playback = model.playback,
+            close = { queueOpen = false },
+            shuffle = model::shuffleUpcoming,
+            remove = model::removeFromQueue,
+            clearPlayed = model::clearPlayedQueue,
+            move = model::moveInQueue,
+            save = {
+                queueOpen = false
+                saveQueueOpen = true
+            },
+            select = {
+                model.jumpTo(it)
+                queueOpen = false
+            },
+        )
+    }
+    if (fullscreen && saveQueueOpen) {
+        PlaylistNameDialog("Save queue as playlist", "", { saveQueueOpen = false }) { name ->
+            model.saveQueueAsPlaylist(name)
+            saveQueueOpen = false
         }
     }
-    if (lyricsOpen && nowPlaying != null) {
+    if (fullscreen && lyricsOpen) {
         LyricsSheet(nowPlaying, model) { lyricsOpen = false }
     }
-    if (timerOpen) {
+    if (fullscreen && timerOpen) {
         SleepTimerSheet(
             deadline = model.sleepDeadline,
             close = { timerOpen = false },

@@ -36,15 +36,18 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 
+internal data class QueueEntry(val key: String, val index: Int, val track: Track)
+
 internal data class Playback(
     val track: Track? = null,
     val playing: Boolean = false,
     val buffering: Boolean = false,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
-    val queue: List<Track> = emptyList(),
+    val queue: List<QueueEntry> = emptyList(),
     val queueIndex: Int = 0,
     val repeat: Int = Player.REPEAT_MODE_OFF,
+    val speed: Float = 1f,
     val error: String? = null,
 )
 
@@ -78,6 +81,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     var downloadsRequested by mutableStateOf(false)
         private set
     var appUpdatesRequested by mutableStateOf(false)
+        private set
+    var identifyRequested by mutableStateOf(false)
         private set
     val appUpdates get() = app.updates
     var query by mutableStateOf("")
@@ -118,6 +123,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         private set
     val audioPlayer: Player? get() = controller
     val dataSaver get() = app.streamingSettings.dataSaver
+    val audioQuality get() = app.streamingSettings.audioQuality
     val wifiDownloads get() = app.streamingSettings.wifiDownloads
     var offline by mutableStateOf<List<OfflineTrack>>(emptyList())
         private set
@@ -182,10 +188,12 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         if (intent.getBooleanExtra(PlaybackService.OPEN_PLAYER, false)) playerOpen = true
         if (intent.getBooleanExtra(OfflineService.OPEN_DOWNLOADS, false)) downloadsRequested = true
         if (intent.getBooleanExtra(AppUpdates.OPEN_UPDATES, false)) appUpdatesRequested = true
+        if (intent.action == IDENTIFY_ACTION) identifyRequested = true
     }
 
     fun handledDownloadsRequest() { downloadsRequested = false }
     fun handledAppUpdatesRequest() { appUpdatesRequested = false }
+    fun handledIdentifyRequest() { identifyRequested = false }
 
     fun search(value: String, immediate: Boolean = false, filter: SearchFilter = searchFilter) {
         query = value
@@ -424,7 +432,7 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         }
     }
 
-    fun updateDataSaver(enabled: Boolean) = app.streamingSettings.updateDataSaver(enabled)
+    fun updateAudioQuality(quality: AudioQuality) = app.streamingSettings.updateAudioQuality(quality)
     val autoplay get() = app.streamingSettings.autoplay
     fun updateAutoplay(enabled: Boolean) = app.streamingSettings.updateAutoplay(enabled)
 
@@ -475,12 +483,35 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
         message = "Shuffled upcoming songs"
     }
 
-    fun removeFromQueue(index: Int, trackId: String) {
+    fun removeFromQueue(key: String) {
         val player = controller ?: return
-        if (index > player.currentMediaItemIndex && index < player.mediaItemCount &&
-            player.getMediaItemAt(index).mediaId == trackId
+        val index = queueIndex(player, key)
+        if (index >= 0 && index != player.currentMediaItemIndex) removeQueueRange(player, index, index + 1)
+    }
+
+    fun clearPlayedQueue() {
+        val player = controller ?: return
+        if (player.currentMediaItemIndex > 0) removeQueueRange(player, 0, player.currentMediaItemIndex)
+    }
+
+    fun moveInQueue(key: String, target: String) {
+        val player = controller ?: return
+        val from = queueIndex(player, key)
+        val to = queueIndex(player, target)
+        if (from >= 0 && to >= 0 && from != to && from != player.currentMediaItemIndex) player.moveMediaItem(from, to)
+    }
+
+    private fun queueIndex(player: Player, key: String) = (0 until player.mediaItemCount)
+        .firstOrNull { Track.queueKey(player.getMediaItemAt(it)) == key } ?: -1
+
+    private fun removeQueueRange(player: Player, from: Int, to: Int) {
+        val unfinishedPage = (to - 1 downTo from).firstNotNullOfOrNull { player.getMediaItemAt(it).queuePage() }
+        player.removeMediaItems(from, to)
+        if (unfinishedPage != null && player.mediaItemCount > 0 &&
+            (0 until player.mediaItemCount).none { player.getMediaItemAt(it).queuePage() != null }
         ) {
-            player.removeMediaItem(index)
+            val last = player.mediaItemCount - 1
+            player.replaceMediaItem(last, player.getMediaItemAt(last).withQueuePage(unfinishedPage))
         }
     }
 
@@ -511,9 +542,10 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun previous() { controller?.seekToPrevious() }
     fun next() { controller?.seekToNext() }
 
-    fun jumpTo(index: Int) {
+    fun jumpTo(key: String) {
         val player = controller ?: return
-        if (index !in 0 until player.mediaItemCount) return
+        val index = queueIndex(player, key)
+        if (index < 0) return
         player.seekToDefaultPosition(index)
         if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
@@ -525,6 +557,13 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
             Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
             else -> Player.REPEAT_MODE_OFF
+        }
+    }
+
+    fun setPlaybackSpeed(speed: Float) {
+        val player = controller ?: return
+        if (speed in PLAYBACK_SPEEDS && player.isCommandAvailable(Player.COMMAND_SET_SPEED_AND_PITCH)) {
+            player.setPlaybackSpeed(speed)
         }
     }
 
@@ -544,9 +583,21 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     }
 
     fun createPlaylist(name: String, firstTrack: Track? = null) {
-        val playlist = Playlist(UUID.randomUUID().toString(), name.trim(), listOfNotNull(firstTrack))
-        savePlaylists(listOf(playlist) + playlists)
+        val playlist = storeNewPlaylist(name, listOfNotNull(firstTrack))
         if (firstTrack != null) message = "Added to ${playlist.name}"
+    }
+
+    fun saveQueueAsPlaylist(name: String) {
+        val tracks = playback.queue.map(QueueEntry::track).distinctBy(Track::id)
+        if (tracks.isEmpty()) return
+        val playlist = storeNewPlaylist(name, tracks)
+        message = "Saved queue to ${playlist.name}"
+    }
+
+    private fun storeNewPlaylist(name: String, tracks: List<Track>): Playlist {
+        val playlist = Playlist(UUID.randomUUID().toString(), name.trim(), tracks)
+        savePlaylists(listOf(playlist) + playlists)
+        return playlist
     }
 
     fun renamePlaylist(id: String, name: String) {
@@ -751,9 +802,14 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
             buffering = player.playbackState == Player.STATE_BUFFERING,
             canGoBack = player.isCommandAvailable(Player.COMMAND_SEEK_TO_PREVIOUS),
             canGoForward = player.hasNextMediaItem(),
-            queue = List(player.mediaItemCount) { Track.fromItem(player.getMediaItemAt(it)) }.filterNotNull(),
+            queue = (0 until player.mediaItemCount).mapNotNull { index ->
+                val item = player.getMediaItemAt(index)
+                val key = Track.queueKey(item) ?: return@mapNotNull null
+                Track.fromItem(item)?.let { QueueEntry(key, index, it) }
+            },
             queueIndex = player.currentMediaItemIndex,
             repeat = player.repeatMode,
+            speed = player.playbackParameters.speed,
             error = error?.let(::playbackError),
         )
         if (player.isPlaying && track != null && recent.firstOrNull()?.id != track.id) {

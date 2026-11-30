@@ -13,10 +13,11 @@ android {
         applicationId = "com.taikoris.rhythmos"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.9.0"
+        versionCode = 13
+        versionName = "2.1.0"
     }
 
+    sourceSets.getByName("main").assets.srcDir(rootProject.file("licenses"))
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

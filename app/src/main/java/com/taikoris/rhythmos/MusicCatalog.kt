@@ -200,7 +200,7 @@ internal class MusicCatalog {
             formats.filter { it.optInt("itag") == itag }.mapNotNull { format ->
                 format.mediaUri()?.let { it to (format.path("audioTrack")?.optBoolean("audioIsDefault") == true) }
             }.maxByOrNull { if (it.second) 1 else 0 }?.first
-        val audio = audio(140) ?: audio(139)
+        val audio = audio(141) ?: audio(140) ?: audio(139)
         val lowAudio = (audio(139) ?: audio(249) ?: audio(250))?.takeIf { it != audio }
         val videos = formats.asSequence().filter {
             val mime = it.optString("mimeType")

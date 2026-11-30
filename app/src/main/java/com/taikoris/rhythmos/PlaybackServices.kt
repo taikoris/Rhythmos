@@ -50,6 +50,7 @@ class RhythmosApp : Application() {
     internal val savedAudio by lazy { SavedAudio(this) }
     internal val updates by lazy { AppUpdates(this) }
     internal val lyrics by lazy { LyricsRepository(this, catalog) }
+    internal val recognition by lazy { SongRecognition(this) }
     private val database by lazy { StandaloneDatabaseProvider(this) }
     private val offlineCache by lazy {
         SimpleCache(File(filesDir, "music"), NoOpCacheEvictor(), database)
@@ -187,7 +188,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
-        resume = PlaybackResume(this, player)
+        resume = PlaybackResume(this, player, app.streamingSettings)
         continuity = AudioContinuity(app, player)
         autoplay = QueueAutoplay(app, player)
         app.sleepTimer.attach(player)

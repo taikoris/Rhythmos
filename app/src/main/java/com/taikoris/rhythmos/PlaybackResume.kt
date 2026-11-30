@@ -9,7 +9,9 @@ import androidx.media3.common.Timeline
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal class PlaybackResume(context: Context, private val player: Player) : Player.Listener {
+internal val PLAYBACK_SPEEDS = listOf(.5f, .75f, 1f, 1.25f, 1.5f, 2f)
+
+internal class PlaybackResume(context: Context, private val player: Player, private val quality: StreamingSettings) : Player.Listener {
     private val preferences = context.getSharedPreferences("playback_resume", Context.MODE_PRIVATE)
     private val handler = Handler(player.applicationLooper)
     private var queue: String? = null
@@ -27,13 +29,15 @@ internal class PlaybackResume(context: Context, private val player: Player) : Pl
     }
 
     private fun restore() {
+        val speed = preferences.getFloat("speed", 1f)
+        if (speed in PLAYBACK_SPEEDS) player.setPlaybackSpeed(speed)
         val snapshot = runCatching {
             val serialized = preferences.getString("queue", null) ?: return
             val index = preferences.getInt("index", 0)
             val duration = preferences.getLong("duration", 0)
             val items = JSONArray(serialized).objects().mapIndexed { itemIndex, entry ->
                 val item = Track.fromJson(entry.getJSONObject("track")).mediaItem(
-                    entry.optBoolean("lowBandwidth"),
+                    quality.dataSaver || quality.allowsLowerAudio && entry.optBoolean("lowBandwidth"),
                     entry.optJSONObject("page")?.let(QueuePage::fromJson),
                     entry.optBoolean("autoplay"),
                 )
@@ -58,6 +62,7 @@ internal class PlaybackResume(context: Context, private val player: Player) : Pl
                 Player.EVENT_MEDIA_ITEM_TRANSITION, Player.EVENT_POSITION_DISCONTINUITY,
                 Player.EVENT_PLAY_WHEN_READY_CHANGED, Player.EVENT_IS_PLAYING_CHANGED,
                 Player.EVENT_REPEAT_MODE_CHANGED, Player.EVENT_PLAYBACK_STATE_CHANGED,
+                Player.EVENT_PLAYBACK_PARAMETERS_CHANGED,
             )
         ) save()
         if (events.contains(Player.EVENT_IS_PLAYING_CHANGED)) {
@@ -91,6 +96,7 @@ internal class PlaybackResume(context: Context, private val player: Player) : Pl
             .putLong("position", player.currentPosition.coerceAtLeast(0))
             .putLong("duration", player.knownTrackDuration())
             .putInt("repeat", player.repeatMode)
+            .putFloat("speed", player.playbackParameters.speed)
             .apply()
     }
 

@@ -1,0 +1,7 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="identify_music" android:enabled="true"
+        android:icon="@drawable/ic_rhythmos" android:shortcutShortLabel="@string/identify_music">
+        <intent android:action="com.taikoris.rhythmos.IDENTIFY"
+            android:targetPackage="com.taikoris.rhythmos" android:targetClass="com.taikoris.rhythmos.MainActivity" />
+    </shortcut>
+</shortcuts>

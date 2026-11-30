@@ -1,9 +1,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -13,6 +17,7 @@
         android:name=".RhythmosApp"
         android:allowBackup="false"
         android:icon="@drawable/ic_rhythmos"
+        android:roundIcon="@drawable/ic_rhythmos"
         android:label="@string/app_name"
         android:theme="@style/Theme.Rhythmos"
         android:usesCleartextTraffic="false">
@@ -21,6 +26,7 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
         <activity android:name=".UpdateInstallerActivity" android:exported="false" />
         <provider
@@ -42,5 +48,25 @@
             android:name=".OfflineService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <service
+            android:name=".IdentifyService"
+            android:exported="false"
+            android:foregroundServiceType="microphone|mediaProjection" />
+        <service
+            android:name=".IdentifyTileService"
+            android:label="@string/identify_music"
+            android:icon="@drawable/ic_identify"
+            android:exported="true"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+        <receiver android:name=".IdentifyWidget" android:label="@string/identify_music" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/identify_widget" />
+        </receiver>
     </application>
 </manifest>

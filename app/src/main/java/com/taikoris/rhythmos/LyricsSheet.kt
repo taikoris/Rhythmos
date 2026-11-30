@@ -2,7 +2,6 @@ package com.taikoris.rhythmos
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,8 +19,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SegmentedButton
@@ -32,6 +35,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -44,10 +48,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
@@ -69,11 +76,16 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
     ModalBottomSheet(
         onDismissRequest = close,
         containerColor = Surface,
+        sheetGesturesEnabled = false,
+        dragHandle = null,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
     ) {
         Column(Modifier.fillMaxWidth().fillMaxHeight(.87f)) {
-            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 12.dp)) {
-                Text("Lyrics", style = MaterialTheme.typography.headlineSmall)
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 12.dp)) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Lyrics", Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+                    IconButton(onClick = close) { Icon(Icons.Outlined.Close, "Close lyrics") }
+                }
                 Text(
                     "${track.title} · ${track.artist}", color = Secondary,
                     style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -113,6 +125,7 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
                 is Lyrics.Plain -> LazyColumn(
                     Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
+                    overscrollEffect = null,
                 ) {
                     item { Text("Plain lyrics", color = Secondary, style = MaterialTheme.typography.labelLarge) }
                     item { Text(lyrics.text, style = MaterialTheme.typography.bodyLarge) }
@@ -135,24 +148,47 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
 @Composable
 private fun TimedLyrics(lines: List<LyricLine>, trackId: String, source: String, model: MusicViewModel) {
     val playback = model.playback
-    var position by remember { mutableLongStateOf(model.position()) }
-    LaunchedEffect(playback.playing, playback.buffering, model.positionRevision) {
+    val isCurrent = playback.track?.id == trackId
+    var position by remember { mutableLongStateOf(if (isCurrent) model.position() else 0L) }
+    LaunchedEffect(isCurrent, playback.playing, playback.buffering, model.positionRevision) {
+        if (!isCurrent) return@LaunchedEffect
         do {
             position = model.position()
             if (!playback.playing) break
             delay(120)
         } while (true)
     }
-    val found = lines.binarySearchBy(position, selector = LyricLine::position)
-    val activeIndex = if (found >= 0) found else -found - 2
-    val list = rememberLazyListState()
-    var following by remember { mutableStateOf(true) }
-    val dragging by list.interactionSource.collectIsDraggedAsState()
-    LaunchedEffect(dragging) { if (dragging) following = false }
-    LaunchedEffect(lines, activeIndex, following) {
-        if (following && !dragging) {
-            list.scrollToItem(activeIndex.coerceAtLeast(0), -list.layoutInfo.viewportSize.height / 4)
+    val cueIndex by remember(lines) {
+        derivedStateOf {
+            val found = lines.binarySearchBy(position, selector = LyricLine::position)
+            if (found >= 0) found else -found - 2
         }
+    }
+    val activeIndex by remember(lines) {
+        derivedStateOf {
+            val line = lines.getOrNull(cueIndex)
+            if (line != null && (line.endPosition == null || position < line.endPosition)) cueIndex else -1
+        }
+    }
+    val list = rememberLazyListState()
+    var following by rememberSaveable { mutableStateOf(true) }
+    val manualScroll = remember {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y != 0f) following = false
+                return Offset.Zero
+            }
+        }
+    }
+    LaunchedEffect(cueIndex, following, isCurrent) {
+        if (!following || !isCurrent || lines.isEmpty()) return@LaunchedEffect
+        val target = cueIndex.coerceAtLeast(0)
+        val layout = list.layoutInfo
+        val visible = layout.visibleItemsInfo.any {
+            it.index == target && it.offset >= layout.viewportStartOffset &&
+                it.offset + it.size <= layout.viewportEndOffset
+        }
+        if (!visible) list.scrollToItem(target, -layout.viewportSize.height / 4)
     }
     Column(Modifier.fillMaxSize()) {
         Row(
@@ -162,30 +198,30 @@ private fun TimedLyrics(lines: List<LyricLine>, trackId: String, source: String,
         ) {
             Column(Modifier.weight(1f)) {
                 Text(source, color = Ink, style = MaterialTheme.typography.labelLarge)
-                Text("Tap a line to seek", color = Secondary, style = MaterialTheme.typography.bodyMedium)
+                Text("Tap a line to seek", color = Secondary, style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             if (!following) TextButton(onClick = { following = true }) { Text("Follow playback") }
         }
         LazyColumn(
-            state = list, modifier = Modifier.fillMaxWidth().weight(1f),
+            state = list, modifier = Modifier.fillMaxWidth().weight(1f).nestedScroll(manualScroll),
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
+            overscrollEffect = null,
         ) {
-            itemsIndexed(lines, key = { _, line -> line.position }) { index, line ->
+            itemsIndexed(lines) { index, line ->
                 if (line.text.isBlank()) {
                     Spacer(Modifier.height(16.dp))
                 } else {
-                    val active = index == activeIndex && (line.endPosition == null || position < line.endPosition)
+                    val active = isCurrent && index == activeIndex
                     val shape = RoundedCornerShape(12.dp)
                     val timestamp = timeLabel(line.position)
                     Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
                             .then(if (active) Modifier.background(Raised) else Modifier)
-                            .clickable(onClickLabel = "Seek to $timestamp", role = Role.Button) {
-                                if (model.playback.track?.id == trackId) {
-                                    model.seekTo(line.position)
-                                    following = true
-                                }
+                            .clickable(enabled = isCurrent, onClickLabel = "Seek to $timestamp", role = Role.Button) {
+                                model.seekTo(line.position)
+                                following = true
                             }
                             .semantics { selected = active }
                             .padding(horizontal = 12.dp, vertical = 12.dp),
@@ -194,8 +230,7 @@ private fun TimedLyrics(lines: List<LyricLine>, trackId: String, source: String,
                         Text(timestamp, Modifier.widthIn(min = 40.dp).padding(top = 2.dp),
                             color = if (active) Amber else Secondary, style = MaterialTheme.typography.labelMedium)
                         Text(line.text, Modifier.weight(1f), color = if (active) Amber else Ink,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                            style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }

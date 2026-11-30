@@ -11,6 +11,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 
+internal enum class AudioQuality(val label: String, val detail: String) {
+    Standard("Standard", "Keep the best available AAC audio quality, even on a weak connection."),
+    Adaptive("Adaptive", "Switch to a lighter stream if audio stalls."),
+    Saver("Data Saver", "Prefer smaller audio and video streams."),
+}
+
 internal class StreamingSettings(context: Context) {
     private val preferences = context.getSharedPreferences("playback", Context.MODE_PRIVATE)
     private val connectivity = context.getSystemService(ConnectivityManager::class.java)
@@ -18,17 +24,22 @@ internal class StreamingSettings(context: Context) {
     private var slowNetwork: Network? = null
     private var preferLowUntil = 0L
 
-    var dataSaver by mutableStateOf(preferences.getBoolean("data_saver", false))
+    var audioQuality by mutableStateOf(
+        AudioQuality.entries.firstOrNull { it.name == preferences.getString("audio_quality", null) } ?:
+            if (preferences.getBoolean("data_saver", false)) AudioQuality.Saver else AudioQuality.Standard,
+    )
         private set
+    val dataSaver get() = audioQuality == AudioQuality.Saver
+    val allowsLowerAudio get() = audioQuality != AudioQuality.Standard
     var wifiDownloads by mutableStateOf(preferences.getBoolean("wifi_downloads", false))
         private set
     var autoplay by mutableStateOf(preferences.getBoolean("autoplay", true))
         private set
     var onAutoplayChanged: (() -> Unit)? = null
 
-    fun updateDataSaver(enabled: Boolean) {
-        dataSaver = enabled
-        preferences.edit().putBoolean("data_saver", enabled).apply()
+    fun updateAudioQuality(quality: AudioQuality) {
+        audioQuality = quality
+        preferences.edit().putString("audio_quality", quality.name).putBoolean("data_saver", dataSaver).apply()
     }
 
     fun updateWifiDownloads(enabled: Boolean) {
@@ -44,10 +55,14 @@ internal class StreamingSettings(context: Context) {
 
     fun preferLowAudio(): Boolean {
         if (dataSaver) return true
+        if (!allowsLowerAudio) return false
         val active = connectivity?.activeNetwork ?: return false
         return estimatedBitsPerSecond() < 360_000 ||
             (active == slowNetwork && SystemClock.elapsedRealtime() < preferLowUntil)
     }
+
+    fun canPreloadAudio(): Boolean = !dataSaver && connectivity?.activeNetwork != null &&
+        estimatedBitsPerSecond() >= 1_000_000L
 
     fun rememberSlowAudio() {
         slowNetwork = connectivity?.activeNetwork

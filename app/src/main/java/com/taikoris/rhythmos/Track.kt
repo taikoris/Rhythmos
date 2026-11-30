@@ -5,6 +5,7 @@ import android.os.Bundle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import java.util.UUID
 import org.json.JSONObject
 
 internal data class Track(
@@ -35,6 +36,7 @@ internal data class Track(
             .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
             .setExtras(Bundle().apply {
                 putString(TRACK_EXTRA, toJson().toString())
+                putString(QUEUE_KEY_EXTRA, UUID.randomUUID().toString())
                 if (queuePage != null) putString(QUEUE_PAGE_EXTRA, queuePage.toJson().toString())
                 if (autoplay) putBoolean(AUTOPLAY_EXTRA, true)
             })
@@ -59,6 +61,9 @@ internal data class Track(
     companion object {
         const val STREAM_HOST = "streams.rhythmos.invalid"
         private const val TRACK_EXTRA = "com.taikoris.rhythmos.TRACK"
+        private const val QUEUE_KEY_EXTRA = "com.taikoris.rhythmos.QUEUE_KEY"
+
+        fun queueKey(item: MediaItem) = item.mediaMetadata.extras?.getString(QUEUE_KEY_EXTRA)
 
         fun fromJson(json: JSONObject): Track = Track(
             json.getString("id"),
