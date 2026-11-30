@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -23,6 +24,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -35,6 +39,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,11 +56,14 @@ import kotlinx.coroutines.delay
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit) {
-    var attempt by remember { mutableIntStateOf(0) }
-    val result by produceState<Result<Lyrics>?>(null, track, attempt) {
-        value = null
-        value = runCatching { model.loadLyrics(track) }.onFailure {
-            if (it is CancellationException) throw it
+    val hasVideo = track.youtubeVideoId != null
+    var captionsOnly by rememberSaveable(track.id) { mutableStateOf(false) }
+    var attempt by remember(track.id, captionsOnly) { mutableIntStateOf(0) }
+    val result by key(track, captionsOnly, attempt) {
+        produceState<Result<Lyrics>?>(null) {
+            value = runCatching { model.loadLyrics(track, captionsOnly) }.onFailure {
+                if (it is CancellationException) throw it
+            }
         }
     }
     ModalBottomSheet(
@@ -70,11 +78,38 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
                     "${track.title} · ${track.artist}", color = Secondary,
                     style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
                 )
+                if (hasVideo) {
+                    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                        for ((index, label) in listOf("Lyrics", "Captions").withIndex()) {
+                            val captionTab = index == 1
+                            SegmentedButton(
+                                selected = captionsOnly == captionTab, onClick = { captionsOnly = captionTab },
+                                shape = SegmentedButtonDefaults.itemShape(index, 2),
+                                colors = SegmentedButtonDefaults.colors(
+                                    activeContainerColor = Raised, activeContentColor = Amber, activeBorderColor = Amber,
+                                    inactiveContainerColor = Surface, inactiveContentColor = Secondary,
+                                    inactiveBorderColor = Outline.copy(alpha = .56f),
+                                ),
+                            ) { Text(label) }
+                        }
+                    }
+                }
             }
             HorizontalDivider(color = Outline.copy(alpha = .28f))
             val loaded = result
             when (val lyrics = loaded?.getOrNull()) {
-                is Lyrics.Synced -> key(track.id) { TimedLyrics(lyrics.lines, track.id, model) }
+                is Lyrics.Synced -> key(track.id, lyrics) {
+                    TimedLyrics(lyrics.lines, track.id, "LRCLIB", model)
+                }
+                is Lyrics.Captions -> key(track.id, captionsOnly, lyrics) {
+                    val transcript = lyrics.transcript
+                    val source = buildList {
+                        add("YouTube captions")
+                        add(transcript.language)
+                        if (transcript.automatic) add("Auto-generated")
+                    }.joinToString(" · ")
+                    TimedLyrics(transcript.lines, track.id, source, model)
+                }
                 is Lyrics.Plain -> LazyColumn(
                     Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 24.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -83,9 +118,14 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
                     item { Text(lyrics.text, style = MaterialTheme.typography.bodyLarge) }
                 }
                 Lyrics.Instrumental -> LyricStatus("Instrumental track")
-                Lyrics.Unavailable -> LyricStatus("Lyrics aren't available for this track.")
-                null -> if (loaded == null) LyricStatus("Finding lyrics…") else {
-                    LyricStatus("Couldn't load lyrics. Check your connection.") { attempt++ }
+                Lyrics.Unavailable -> LyricStatus(
+                    if (captionsOnly) "No YouTube captions found for this video." else "No lyrics found for this track.",
+                )
+                null -> if (loaded == null) {
+                    LyricStatus(if (captionsOnly) "Finding captions…" else "Finding lyrics…")
+                } else {
+                    val item = if (captionsOnly) "captions" else "lyrics"
+                    LyricStatus("Couldn't load $item. Try again.") { attempt++ }
                 }
             }
         }
@@ -93,7 +133,7 @@ internal fun LyricsSheet(track: Track, model: MusicViewModel, close: () -> Unit)
 }
 
 @Composable
-private fun TimedLyrics(lines: List<LyricLine>, trackId: String, model: MusicViewModel) {
+private fun TimedLyrics(lines: List<LyricLine>, trackId: String, source: String, model: MusicViewModel) {
     val playback = model.playback
     var position by remember { mutableLongStateOf(model.position()) }
     LaunchedEffect(playback.playing, playback.buffering, model.positionRevision) {
@@ -116,12 +156,15 @@ private fun TimedLyrics(lines: List<LyricLine>, trackId: String, model: MusicVie
     }
     Column(Modifier.fillMaxSize()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 24.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 24.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Tap a line to seek", Modifier.weight(1f), color = Secondary, style = MaterialTheme.typography.bodyMedium)
-            if (!following) TextButton(onClick = { following = true }) { Text("Follow lyrics") }
+            Column(Modifier.weight(1f)) {
+                Text(source, color = Ink, style = MaterialTheme.typography.labelLarge)
+                Text("Tap a line to seek", color = Secondary, style = MaterialTheme.typography.bodyMedium)
+            }
+            if (!following) TextButton(onClick = { following = true }) { Text("Follow playback") }
         }
         LazyColumn(
             state = list, modifier = Modifier.fillMaxWidth().weight(1f),
@@ -132,13 +175,13 @@ private fun TimedLyrics(lines: List<LyricLine>, trackId: String, model: MusicVie
                 if (line.text.isBlank()) {
                     Spacer(Modifier.height(16.dp))
                 } else {
-                    val active = index == activeIndex
+                    val active = index == activeIndex && (line.endPosition == null || position < line.endPosition)
                     val shape = RoundedCornerShape(12.dp)
-                    Text(
-                        line.text,
+                    val timestamp = timeLabel(line.position)
+                    Row(
                         Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(shape)
                             .then(if (active) Modifier.background(Raised) else Modifier)
-                            .clickable(onClickLabel = "Seek to ${timeLabel(line.position)}", role = Role.Button) {
+                            .clickable(onClickLabel = "Seek to $timestamp", role = Role.Button) {
                                 if (model.playback.track?.id == trackId) {
                                     model.seekTo(line.position)
                                     following = true
@@ -146,10 +189,14 @@ private fun TimedLyrics(lines: List<LyricLine>, trackId: String, model: MusicVie
                             }
                             .semantics { selected = active }
                             .padding(horizontal = 12.dp, vertical = 12.dp),
-                        color = if (active) Amber else Ink,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
-                    )
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(timestamp, Modifier.widthIn(min = 40.dp).padding(top = 2.dp),
+                            color = if (active) Amber else Secondary, style = MaterialTheme.typography.labelMedium)
+                        Text(line.text, Modifier.weight(1f), color = if (active) Amber else Ink,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal)
+                    }
                 }
             }
         }

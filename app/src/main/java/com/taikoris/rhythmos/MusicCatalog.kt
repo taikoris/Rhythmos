@@ -18,6 +18,7 @@ internal class MusicCatalog {
     private val http = OkHttpClient.Builder()
         .callTimeout(java.time.Duration.ofSeconds(16))
         .build()
+    private val captionsHttp by lazy { http.newBuilder().followRedirects(false).build() }
     private val webClients = ConcurrentHashMap<String, WebClient>()
     private val streams = ConcurrentHashMap<String, Streams>()
 
@@ -118,6 +119,28 @@ internal class MusicCatalog {
 
     fun forgetStream(id: String) { streams.remove(id) }
 
+    fun transcript(id: String, locale: Locale): YouTubeTranscript? {
+        for (caption in resolve(id).captions.preferredCaptions(locale).take(3)) {
+            val url = caption.url.newBuilder().setQueryParameter("fmt", "json3").build()
+            val request = Request.Builder().url(url).header("User-Agent", AUDIO_UA).build()
+            val lines = captionsHttp.newCall(request).execute().use { response ->
+                if (response.code == 404 || response.code == 410) return@use emptyList()
+                if (!response.isSuccessful) throw IOException("YouTube captions returned HTTP ${response.code}.")
+                val source = response.body?.source() ?: return@use emptyList()
+                if (source.request(8 * 1024 * 1024L + 1)) throw IOException("The YouTube transcript is too large.")
+                val body = source.readUtf8()
+                if (body.isBlank()) return@use emptyList()
+                try {
+                    parseYouTubeCaptions(JSONObject(body))
+                } catch (error: org.json.JSONException) {
+                    throw IOException("YouTube returned unreadable captions.", error)
+                }
+            }
+            if (lines.isNotEmpty()) return YouTubeTranscript(lines, caption.languageCode, caption.automatic)
+        }
+        return null
+    }
+
     private fun resolve(id: String): Streams {
         if (!VideoId.matches(id)) throw IOException("Invalid video ID.")
         val now = System.currentTimeMillis()
@@ -160,10 +183,14 @@ internal class MusicCatalog {
             details?.optString("author")?.ifBlank { null } ?: "YouTube",
             details?.optJSONObject("thumbnail").cover(), isVideo = true,
         )
-        val expiry = (listOfNotNull(audio, lowAudio) + videos.map(VideoStream::uri)).mapNotNull {
-            it.getQueryParameter("expire")?.toLongOrNull()?.times(1_000)
+        val captions = captionTracks(response, id)
+        val expiry = ((listOfNotNull(audio, lowAudio) + videos.map(VideoStream::uri)).map {
+            it.getQueryParameter("expire")
+        } + captions.map { it.url.queryParameter("expire") }).mapNotNull {
+            it?.toLongOrNull()?.times(1_000)
         }.minOrNull()
-        return Streams(track, audio, lowAudio, videos, minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))
+        return Streams(track, audio, lowAudio, videos, captions,
+            minOf(expiry?.minus(60_000) ?: Long.MAX_VALUE, now + 1_200_000))
     }
 
     private fun JSONObject.mediaUri(): Uri? = Uri.parse(optString("url")).takeIf {
@@ -269,6 +296,7 @@ internal class MusicCatalog {
         val audio: Uri?,
         val lowAudio: Uri?,
         val videos: List<VideoStream>,
+        val captions: List<CaptionTrack>,
         val expiresAt: Long,
     )
 

@@ -47,7 +47,7 @@ class RhythmosApp : Application() {
     internal val streamingSettings by lazy { StreamingSettings(this) }
     internal val savedAudio by lazy { SavedAudio(this) }
     internal val updates by lazy { AppUpdates(this) }
-    internal val lyrics by lazy { LyricsRepository(this) }
+    internal val lyrics by lazy { LyricsRepository(this, catalog) }
     private val database by lazy { StandaloneDatabaseProvider(this) }
     private val offlineCache by lazy {
         SimpleCache(File(filesDir, "music"), NoOpCacheEvictor(), database)

@@ -1,6 +1,7 @@
 package com.taikoris.rhythmos
 
 import android.content.Context
+import android.net.ConnectivityManager
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -10,80 +11,126 @@ import java.util.Locale
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 
-internal data class LyricLine(val position: Long, val text: String)
+internal data class LyricLine(val position: Long, val text: String, val endPosition: Long? = null)
 
 internal sealed interface Lyrics {
     data class Synced(val lines: List<LyricLine>) : Lyrics
     data class Plain(val text: String) : Lyrics
+    data class Captions(val transcript: YouTubeTranscript) : Lyrics
     data object Instrumental : Lyrics
     data object Unavailable : Lyrics
 }
 
-internal class LyricsRepository(context: Context) {
+internal class LyricsRepository(context: Context, private val catalog: MusicCatalog) {
     private val directory = File(context.cacheDir, "lyrics")
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
     private val http = OkHttpClient.Builder()
         .callTimeout(10, TimeUnit.SECONDS)
         .followSslRedirects(false)
         .build()
 
     suspend fun find(track: Track, durationMs: Long): Lyrics = withContext(Dispatchers.IO) {
+        val song = songSearch(track, durationMs)
+        val cachedSong = song?.let { readCache(it.file)?.let(it::match)?.lyrics }
+        if (cachedSong is Lyrics.Synced || cachedSong == Lyrics.Instrumental) return@withContext cachedSong
+        val cachedCaption = cachedCaptions(track)
+        if (cachedCaption != null && (cachedSong != null || connectivity?.activeNetwork == null)) {
+            return@withContext cachedCaption
+        }
+
+        var lookupError: IOException? = null
+        val lyrics = cachedSong ?: try {
+            song?.let { fetchLyrics(it) }
+        } catch (error: IOException) {
+            lookupError = error
+            null
+        }
+        if (lyrics is Lyrics.Synced || lyrics == Lyrics.Instrumental) return@withContext lyrics
+
+        val captions = try {
+            cachedCaption ?: fetchCaptions(track)
+        } catch (error: IOException) {
+            if (lyrics == null) throw lookupError ?: error
+            null
+        }
+        captions ?: lyrics ?: lookupError?.let { throw it } ?: Lyrics.Unavailable
+    }
+
+    suspend fun findCaptions(track: Track): Lyrics = withContext(Dispatchers.IO) {
+        cachedCaptions(track) ?: fetchCaptions(track) ?: Lyrics.Unavailable
+    }
+
+    private fun cachedCaptions(track: Track): Lyrics.Captions? {
+        val id = track.youtubeVideoId ?: return null
+        val cached = readCache(captionFile(id)) ?: return null
+        return runCatching { YouTubeTranscript.fromJson(cached) }.getOrNull()?.let { Lyrics.Captions(it) }
+    }
+
+    private suspend fun fetchCaptions(track: Track): Lyrics.Captions? {
+        val id = track.youtubeVideoId ?: return null
+        currentCoroutineContext().ensureActive()
+        val transcript = catalog.transcript(id, Locale.getDefault()) ?: return null
+        currentCoroutineContext().ensureActive()
+        cache(captionFile(id), transcript.toJson())
+        return Lyrics.Captions(transcript)
+    }
+
+    private fun captionFile(id: String) = File(directory, "youtube-$id.json")
+
+    private fun songSearch(track: Track, durationMs: Long): SongSearch? {
         val artist = topicSuffix.replace(track.artist, "").trim()
         val unadornedTitle = videoLabel.replace(track.title, "").trim()
         val titleParts = artistSeparator.split(unadornedTitle, limit = 2)
         val title = if (titleParts.size == 2 && normalized(titleParts[0]) == normalized(artist)) {
             titleParts[1].trim()
         } else unadornedTitle
-        if (title.isBlank() || artist.isBlank() || artist == "On this device") return@withContext Lyrics.Unavailable
+        if (title.isBlank() || artist.isBlank() || artist == "On this device") return null
 
         val expectedTitle = normalized(title)
         val expectedArtist = normalized(artist)
         val duration = durationMs.takeIf { it > 0 }?.div(1_000.0) ?: track.durationLabel?.durationSeconds()
         val key = listOf(track.id, expectedTitle, expectedArtist).joinToString("\n").toByteArray().sha256()
-        val file = File(directory, "$key.json")
+        return SongSearch(title, artist, expectedTitle, expectedArtist, duration, File(directory, "$key.json"))
+    }
 
-        fun match(entry: JSONObject): Match? {
-            if (normalized(entry.optString("trackName")) != expectedTitle ||
-                normalized(entry.optString("artistName")) != expectedArtist
-            ) return null
-            val actualDuration = entry.optDouble("duration")
-            val difference = if (duration == null) 0.0 else abs(actualDuration - duration)
-            if (!difference.isFinite() || difference > 5) return null
-            val lyrics = entry.toLyrics() ?: return null
-            return Match(entry, lyrics, difference)
-        }
-
-        val cached = runCatching { match(JSONObject(file.readText())) }.getOrNull()
-        if (cached != null) return@withContext cached.lyrics
-
+    private suspend fun fetchLyrics(song: SongSearch): Lyrics? {
         val url = "https://lrclib.net/api/search".toHttpUrl().newBuilder()
-            .addQueryParameter("track_name", title)
-            .addQueryParameter("artist_name", artist)
+            .addQueryParameter("track_name", song.title)
+            .addQueryParameter("artist_name", song.artist)
             .build()
         val request = Request.Builder().url(url)
             .header("User-Agent", "Rhythmos (https://github.com/taikoris/Rhythmos)")
             .build()
         val entries = http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("LRCLIB returned HTTP ${response.code}.")
-            JSONArray(response.body?.string() ?: throw IOException("LRCLIB returned an empty response."))
+            try {
+                JSONArray(response.body?.string() ?: throw IOException("LRCLIB returned an empty response."))
+            } catch (error: JSONException) {
+                throw IOException("LRCLIB returned an unreadable response.", error)
+            }
         }
-        val best = entries.objects().mapNotNull(::match).minWithOrNull(
+        val best = entries.objects().mapNotNull(song::match).minWithOrNull(
             compareBy<Match> { it.difference }.thenBy { it.lyrics !is Lyrics.Synced },
-        ) ?: return@withContext Lyrics.Unavailable
-        ensureActive()
-        cache(file, best.entry)
-        best.lyrics
+        ) ?: return null
+        currentCoroutineContext().ensureActive()
+        cache(song.file, best.entry)
+        return best.lyrics
     }
 
+    private fun readCache(file: File): JSONObject? = runCatching { JSONObject(file.readText()) }.getOrNull()
+
     private fun cache(file: File, entry: JSONObject) {
-        if (!directory.isDirectory && !directory.mkdirs()) return
+        if (!directory.mkdirs() && !directory.isDirectory) return
         try {
             val staging = File.createTempFile("lyrics-", ".tmp", directory)
             try {
@@ -98,6 +145,24 @@ internal class LyricsRepository(context: Context) {
     }
 
     private data class Match(val entry: JSONObject, val lyrics: Lyrics, val difference: Double)
+
+    private data class SongSearch(
+        val title: String,
+        val artist: String,
+        val expectedTitle: String,
+        val expectedArtist: String,
+        val duration: Double?,
+        val file: File,
+    ) {
+        fun match(entry: JSONObject): Match? {
+            if (normalized(entry.optString("trackName")) != expectedTitle ||
+                normalized(entry.optString("artistName")) != expectedArtist
+            ) return null
+            val difference = if (duration == null) 0.0 else abs(entry.optDouble("duration") - duration)
+            if (!difference.isFinite() || difference > 5) return null
+            return Match(entry, entry.toLyrics() ?: return null, difference)
+        }
+    }
 
     private companion object {
         val topicSuffix = Regex("""\s+-\s+Topic$""", RegexOption.IGNORE_CASE)

@@ -503,7 +503,8 @@ internal class MusicViewModel(application: Application) : AndroidViewModel(appli
     fun position(): Long = controller?.currentPosition?.coerceAtLeast(0) ?: 0
     fun duration(): Long = controller?.knownTrackDuration() ?: 0
     fun seekTo(position: Long) { controller?.seekTo(position) }
-    suspend fun loadLyrics(track: Track): Lyrics = app.lyrics.find(track, duration())
+    suspend fun loadLyrics(track: Track, captionsOnly: Boolean): Lyrics =
+        if (captionsOnly) app.lyrics.findCaptions(track) else app.lyrics.find(track, duration())
 
     fun toggleFavorite(track: Track) {
         favorites = if (favorites.any { it.id == track.id }) {

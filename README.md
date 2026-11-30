@@ -10,7 +10,7 @@ Rhythmos is a native Android music player with YouTube Music search, background 
 - Save songs to a playlist from their options menu. Open **Library → Playlists** to play, shuffle, rename, or delete a playlist.
 - Open **Play queue** from Now Playing to shuffle upcoming songs or remove an upcoming track.
 - Rhythmos restores the last song, playback position, repeat setting, and queue when you reopen the app. Tap Play to continue.
-- Open **Lyrics** in Now Playing to follow timed lyrics and tap a line to seek. Matching lyrics are cached for offline use. [LRCLIB](https://lrclib.net)
+- Open **Lyrics** in Now Playing to follow synced song lyrics or the video's YouTube captions. Tap a timestamped line to seek. The **Captions** tab opens the exact video's transcript when YouTube makes it available, and favors the device language. Loaded lyrics and captions are cached for offline use. [LRCLIB](https://lrclib.net)
 - Set a sleep timer from the clock icon in Now Playing. Choose 1 to 180 minutes to pause playback automatically.
 - Use **Download** in a song’s options or **Download playlist** on a saved playlist. **Library → Downloads** shows transfer speed, estimated time remaining, and pause or resume controls. For eligible large files on an unmetered connection, Rhythmos downloads two byte ranges in parallel.
 - Completed songs are saved as `.m4a` files in **Downloads/Rhythmos** and play offline in the app. Use **Save to Downloads** on an older cached song to move it to that folder. Enable **Wi-Fi-only downloads** in playback settings to wait for an unmetered connection.

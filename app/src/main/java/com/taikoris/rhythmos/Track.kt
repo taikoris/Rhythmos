@@ -17,6 +17,7 @@ internal data class Track(
     val durationLabel: String? = null,
 ) : CatalogItem {
     override val catalogKey get() = "track:$id"
+    val youtubeVideoId get() = id.takeIf { localUri == null && VideoId.matches(it) }
     val uri: Uri
         get() = localUri?.let(Uri::parse) ?: Uri.parse("https://$STREAM_HOST/$id.m4a")
 
